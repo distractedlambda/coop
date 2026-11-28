@@ -208,7 +208,8 @@ Pinned LLVM: **23.1.6** (latest 23.x at planning time). Any 23.1.x works for dev
 | UBSan | off | full, `-fno-sanitize-recover=all`, LLVM + coop | `-fsanitize-trap=undefined`, LLVM + coop |
 | Optimization | `-O2 -g` coop | `-O2`, line tables for LLVM, `-g` coop | `-Os` |
 | LTO | no | no | full (monolithic) LTO of LLVM + coop |
-| Linking | dynamic is fine | static LLVM | static LLVM (+ static libstdc++/libgcc on Linux) |
+| Linking | dynamic is fine | static LLVM | static LLVM; on Linux, fully static against musl |
+| libc (Linux) | host's | glibc | musl, with mimalloc as the allocator |
 | Debug info | inline | inline | split into a separate file |
 
 Notes:
@@ -233,6 +234,22 @@ Notes:
   so `dsymutil` can find the LTO object, produce `coop.dSYM`, then `strip -S`. LLVM itself gets
   `-gline-tables-only` in `release` to keep the LTO link's memory in check (see open questions).
 - macOS builds set `MACOSX_DEPLOYMENT_TARGET` (default: 13.0) for both LLVM and coop.
+- **Linux `release` is a fully static musl executable** (LLVM, libstdc++ or libc++, and libc all
+  linked in), so it runs on any Linux distribution, glibc- or musl-based, with no libc version
+  floor. Details:
+  - Trap-only UBSan needs no sanitizer runtime, so musl's weak compiler-rt support doesn't matter
+    here. The `test` config, which needs the UBSan runtime, stays on glibc.
+  - musl's `malloc` is slow for allocation-heavy code like LLVM, so `coop` statically links
+    mimalloc as the process allocator (overriding `malloc`/`free`/`operator new`). Measure
+    with and without it to confirm it's worth it.
+  - The full-LTO link needs a clang/`lld`/`llvm-ar` that read LLVM 23 bitcode. Preferred route:
+    cross-compile from the regular Ubuntu runners with apt.llvm.org's clang 23 and a musl sysroot
+    (an Alpine minirootfs with the C/C++ development packages); the alternative is building inside
+    an Alpine container, if Alpine's packaged clang is new enough.
+  - Set `LLVM_DEFAULT_TARGET_TRIPLE` to the `-linux-gnu` triple, so `Info` doesn't report a musl
+    default triple to clients.
+  - The test suite runs against the `release` binary too, which covers the musl/mimalloc build
+    that the glibc `test` build doesn't.
 
 ## Testing
 
@@ -253,8 +270,9 @@ Notes:
 ## CI (draft)
 
 - Runners: `ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64), `macos-15` (aarch64).
-- Toolchains: on Linux, clang/lld/llvm-ar 23 from apt.llvm.org; on macOS, Xcode's clang and
-  `ld` (or Homebrew `llvm@23` with `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
+- Toolchains: on Linux, clang/lld/llvm-ar 23 from apt.llvm.org, plus a cached musl sysroot for
+  `release`; on macOS, Xcode's clang and `ld` (or Homebrew `llvm@23` with
+  `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
 - Jobs: one LLVM job per (platform, config) for `test` and `release` (6 jobs), each of which
   restores its prefix from cache and only builds on a miss; then one `coop` job per (platform,
   config) that builds, runs the tests, and (for `release`) uploads `coop` plus its debug file as
@@ -312,6 +330,10 @@ Notes:
 4. **UBSan findings in LLVM itself.** A full-UBSan LLVM may trip on LLVM bugs in code paths `coop`
    exercises. Handle with LLVM's ignore list plus a project-local one, documenting every entry.
 5. **CI iteration latency**, since only the user can push.
+6. **musl toolchain and performance.** Cross-compiling LLVM and `coop` against a musl sysroot with
+   full LTO is less-trodden ground, and musl's allocator (and possibly other libc routines) may
+   cost noticeable speed. Session 1 tries the toolchain and the allocator locally; if the
+   toolchain fights back, building in an Alpine container is the fallback.
 
 ## Open questions
 
@@ -321,8 +343,8 @@ Defaults in bold are what sessions do until the user says otherwise.
    session 1 force a cut.
 2. Debug info in `release`: **line tables for LLVM, full `-g` for coop's own code**, or full `-g`
    everywhere?
-3. Linux binary portability: **build directly on `ubuntu-24.04` runners** (needs glibc ≥ 2.39 at
-   run time), or build in an older container (e.g., manylinux_2_28) for broader compatibility?
+3. ~~Linux binary portability~~ (resolved 2026-11-28: Linux `release` builds are fully static
+   musl executables; see [Builds](#builds)).
 4. Is the GitHub repo public? Free `ubuntu-24.04-arm` runners and the larger free Linux runner
    sizes are for public repos. **Assume public.**
 5. Should CI also publish releases (e.g., attach artifacts to tags)? **Not yet**; artifacts only.
@@ -352,6 +374,10 @@ Each session should end with everything committed, building, and its tests passi
 - [ ] Measure and record: LLVM build times, prefix sizes (raw and zstd-compressed), the `release`
       LTO link's peak RSS (`/usr/bin/time -v`) and time, and `coop`'s size with and without debug
       info. Revisit risk 1 and open question 1 with these numbers.
+- [ ] musl spike (this VM is aarch64 Linux): assemble a musl sysroot, build the `release` LLVM
+      prefix and a fully static `coop` against it with full LTO, and confirm it runs. Compare a
+      representative `Optimize`/`Compile` workload's time (the skeleton's pipeline is enough)
+      between glibc, musl, and musl + mimalloc. Record the results and revisit risk 6.
 - [ ] Record where the local prefixes live in the user's global (machine) instructions, not in
       the project.
 
@@ -390,8 +416,9 @@ Each session should end with everything committed, building, and its tests passi
 - [ ] `actionlint` clean; user pushes and reports; iterate until all six prefixes build and cache.
 
 ### Session 7: CI, part 2 (coop builds, tests, artifacts) — `todo`
-- [ ] `release` link with full LTO, static libstdc++/libgcc on Linux, split debug info per platform;
-      verify dynamic dependencies (`ldd`/`otool -L`) are system libraries only.
+- [ ] `release` link with full LTO (fully static musl + mimalloc on Linux) and split debug info per
+      platform; verify the Linux binaries have no dynamic dependencies at all and the macOS one
+      only system libraries (`otool -L`).
 - [ ] Run the test suite against `test` and `release` builds on all three platforms.
 - [ ] Upload `coop` and its debug file per platform as artifacts.
 - Sessions 6 and 7 may merge if CI goes smoothly.
@@ -421,3 +448,7 @@ Each session should end with everything committed, building, and its tests passi
 
 - **2026-11-28 (session 0)**: Initialized the repo (MIT) and wrote this plan. LLVM 23.1.6 is the
   newest 23.x release, so the scripted builds pin it.
+- **2026-11-28 (session 0, follow-up)**: Decided with the user that Linux `release` builds are
+  fully static musl executables with mimalloc, rather than glibc builds with a version floor
+  (glibc 2.39 would exclude Ubuntu 22.04, Debian 12, and RHEL 8/9). The glibc `test` build keeps
+  the full UBSan runtime. Added a musl spike to session 1 and risk 6.
