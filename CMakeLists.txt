@@ -74,6 +74,10 @@ if(NOT LLVM_ENABLE_EH)
   target_compile_options(coop_flags INTERFACE -fno-exceptions)
 endif()
 target_compile_options(coop_flags INTERFACE -Wall -Wextra -Wno-unused-parameter)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # Much faster than GNU ld on LLVM's archives, and needed for LTO with clang.
+  target_link_options(coop_flags INTERFACE -fuse-ld=lld)
+endif()
 
 # The same UBSan flags as scripts/build-llvm.sh gives LLVM.
 set(ubsan_flags

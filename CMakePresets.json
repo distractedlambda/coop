@@ -61,8 +61,7 @@
       "displayName": "release-glibc: .llvm/release-glibc, like release but against glibc",
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
       "cacheVariables": {
-        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release-glibc",
-        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld"
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release-glibc"
       }
     }
   ],
