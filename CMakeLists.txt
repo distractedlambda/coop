@@ -23,7 +23,9 @@ set(COOP_LLVM_PREFIX "" CACHE PATH
 set(COOP_SANITIZE "none" CACHE STRING
   "UBSan mode: none, undefined (with the runtime, no recovery), or undefined-trap (no runtime)")
 set_property(CACHE COOP_SANITIZE PROPERTY STRINGS none undefined undefined-trap)
-option(COOP_LTO "Link coop and LLVM with full (monolithic) LTO" OFF)
+set(COOP_LTO "off" CACHE STRING
+  "LTO of coop and LLVM: off, thin, or full (the LLVM prefix must have been built to match)")
+set_property(CACHE COOP_LTO PROPERTY STRINGS off thin full)
 option(COOP_LINK_LLVM_DYLIB "Link against libLLVM instead of LLVM's static libraries" OFF)
 option(COOP_SPLIT_DEBUG_INFO "Move coop's debug info into a separate file after linking" OFF)
 option(COOP_MIMALLOC "Link mimalloc from the LLVM prefix as the process allocator (default: on for musl)"
@@ -95,19 +97,30 @@ if(NOT COOP_SANITIZE STREQUAL "none")
   target_link_options(coop_flags INTERFACE ${ubsan_flags})
 endif()
 
-if(COOP_LTO)
-  target_compile_options(coop_flags INTERFACE -flto=full)
-  target_link_options(coop_flags INTERFACE -flto=full)
+if(COOP_LTO STREQUAL "thin" OR COOP_LTO STREQUAL "full")
+  target_compile_options(coop_flags INTERFACE -flto=${COOP_LTO})
+  target_link_options(coop_flags INTERFACE -flto=${COOP_LTO})
   if(APPLE)
-    # Keep the LTO object file around, so dsymutil can find the debug info in it.
-    set(coop_lto_object "${CMAKE_CURRENT_BINARY_DIR}/coop-lto.o")
-    target_link_options(coop_flags INTERFACE "LINKER:-object_path_lto,${coop_lto_object}")
+    # Keep the LTO object files around, so dsymutil can find the debug info in them (ld64 takes
+    # a file for full LTO's single object and a directory for ThinLTO's).
+    if(COOP_LTO STREQUAL "thin")
+      set(coop_lto_objects "${CMAKE_CURRENT_BINARY_DIR}/coop-lto")
+      file(MAKE_DIRECTORY "${coop_lto_objects}")
+    else()
+      set(coop_lto_objects "${CMAKE_CURRENT_BINARY_DIR}/coop-lto.o")
+    endif()
+    target_link_options(coop_flags INTERFACE "LINKER:-object_path_lto,${coop_lto_objects}")
   endif()
+elseif(NOT COOP_LTO STREQUAL "off")
+  message(FATAL_ERROR "Unknown COOP_LTO: ${COOP_LTO}")
 endif()
 
 #=== coop ==========================================================================================
 
 add_executable(coop src/main.cpp)
+# The hardened release build is `coop-hardened`, so it can ship next to the plain one.
+set(COOP_OUTPUT_NAME "coop" CACHE STRING "File name of the coop executable")
+set_target_properties(coop PROPERTIES OUTPUT_NAME "${COOP_OUTPUT_NAME}")
 target_link_libraries(coop PRIVATE coop_flags coop_llvm)
 target_compile_definitions(coop PRIVATE COOP_VERSION="${PROJECT_VERSION}")
 

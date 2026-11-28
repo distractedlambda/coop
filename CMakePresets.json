@@ -38,30 +38,31 @@
       "name": "release-common",
       "hidden": true,
       "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/release-toolchain.cmake",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "MinSizeRel",
-        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -g",
-        "COOP_SANITIZE": "undefined-trap",
-        "COOP_LTO": "ON",
+        "CMAKE_BUILD_TYPE": "Release",
+        "COOP_LTO": "thin",
         "COOP_SPLIT_DEBUG_INFO": "ON"
       }
     },
     {
       "name": "release",
       "inherits": "release-common",
-      "displayName": "release: .llvm/release, full LTO, trapping UBSan; static musl on Linux",
-      "toolchainFile": "${sourceDir}/cmake/release-toolchain.cmake",
+      "displayName": "release: .llvm/release, ThinLTO, no assertions or UBSan; static musl on Linux",
       "cacheVariables": {
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -g -DNDEBUG",
         "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release"
       }
     },
     {
-      "name": "release-glibc",
+      "name": "hardened",
       "inherits": "release-common",
-      "displayName": "release-glibc: .llvm/release-glibc, like release but against glibc",
-      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "displayName": "hardened: .llvm/hardened, like release plus LLVM assertions and trapping UBSan",
       "cacheVariables": {
-        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release-glibc"
+        "CMAKE_CXX_FLAGS_RELEASE": "-O2 -g",
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/hardened",
+        "COOP_SANITIZE": "undefined-trap",
+        "COOP_OUTPUT_NAME": "coop-hardened"
       }
     }
   ],
@@ -69,6 +70,6 @@
     { "name": "dev", "configurePreset": "dev" },
     { "name": "test", "configurePreset": "test" },
     { "name": "release", "configurePreset": "release" },
-    { "name": "release-glibc", "configurePreset": "release-glibc" }
+    { "name": "hardened", "configurePreset": "hardened" }
   ]
 }

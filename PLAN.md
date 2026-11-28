@@ -33,9 +33,12 @@ of every working session and updated at the end of it.
 - Modules travel as bitcode. A request may carry several modules that act as one: the first is
   the *primary* module, and the rest are linked into it before the request is carried out.
 - Tests run against builds with full UBSan in both LLVM and `coop`, with LLVM assertions on.
-- GitHub CI for x86_64 Linux, aarch64 Linux, and aarch64 macOS that builds `coop` statically
-  linked with LLVM, with monolithic (full) LTO, LLVM assertions, `-Os`, UBSan in trap-only mode,
-  and split debug info, and that runs the test suite. LLVM builds are cached.
+- GitHub CI for x86_64 Linux, aarch64 Linux, and aarch64 macOS that builds two release binaries
+  statically linked with LLVM, both with ThinLTO, `-O2`, and split debug info: `coop` (no
+  checks, for speed) and `coop-hardened` (LLVM assertions and UBSan in trap-only mode, in LLVM
+  and coop alike), and that runs the test suite. LLVM builds are cached. (Session 1 replaced the
+  original plan of one binary with full LTO, assertions, trapping UBSan, and `-Os`; see the
+  session log.)
 - A Rhombus library in this repo that manages `coop` processes and offers one blocking method per
   request kind, returning decoded responses.
 
@@ -53,7 +56,7 @@ of every working session and updated at the end of it.
 
 ```
 LICENSE, README.md, PLAN.md, CLAUDE.md
-CMakeLists.txt, CMakePresets.json   coop build; presets dev / test / release / release-glibc
+CMakeLists.txt, CMakePresets.json   coop build; presets dev / test / release / hardened
 cmake/musl-toolchain.cmake          toolchain for fully static musl builds (LLVM and coop)
 cmake/release-toolchain.cmake       the release preset's toolchain (musl on Linux, else host)
 cmake/ubsan-ignorelist.txt          UBSan ignore list for LLVM and coop alike
@@ -197,27 +200,28 @@ modules     = list<bytes> (primary first), bool link_only_needed
 
 ## Builds
 
-There are three build configurations, each a CMake preset paired with an LLVM install prefix built
+There are four build configurations, each a CMake preset paired with an LLVM install prefix built
 by `scripts/build-llvm.sh --config <name>` (default prefix `.llvm/<name>`; the presets look there,
 and `-DCOOP_LLVM_PREFIX=` points them elsewhere). The script downloads the pinned LLVM source
 tarball (`llvm-project-<ver>.src.tar.xz` from the GitHub release; SHA-256 checked), configures,
 builds, and installs libraries, headers, and CMake exports only. CI and local development use the
-same script. A fourth preset, `release-glibc` (Linux only), is `release` against glibc
-(`build-llvm.sh --config release --libc glibc`, prefix `.llvm/release-glibc`), for comparisons.
+same script. `--libc glibc` makes glibc variants of `release` and `hardened` (prefix
+`.llvm/<name>-glibc`), for comparisons; no preset uses them.
 
 Pinned versions live in `scripts/versions.sh`: LLVM **23.1.6**, mimalloc 3.7.1, Alpine 3.24.4. Any
 LLVM 23.1.x works for `dev`.
 
-| | `dev` | `test` | `release` |
-|---|---|---|---|
-| LLVM | any installed LLVM 23 (e.g., a distro's shared `libLLVM`) | built by script | built by script |
-| LLVM assertions | whatever it has | on | on |
-| UBSan | off | full, `-fno-sanitize-recover=all`, LLVM + coop | `-fsanitize-trap=undefined`, LLVM + coop |
-| Optimization | `-O2 -g` coop | `-O2`, line tables for LLVM, `-g` coop | `-Os` |
-| LTO | no | no | full (monolithic) LTO of LLVM + coop |
-| Linking | dynamic is fine | static LLVM | static LLVM; on Linux, fully static against musl |
-| libc (Linux) | host's | glibc | musl, with mimalloc as the allocator |
-| Debug info | inline | inline | split into a separate file |
+| | `dev` | `test` | `release` | `hardened` |
+|---|---|---|---|---|
+| Executable | `coop` | `coop` | `coop` | `coop-hardened` |
+| LLVM | any installed LLVM 23 (e.g., a distro's shared `libLLVM`) | built by script | built by script | built by script |
+| LLVM assertions | whatever it has | on | off | on |
+| UBSan | off | full, `-fno-sanitize-recover=all`, LLVM + coop | off | `-fsanitize-trap=undefined`, LLVM + coop |
+| Optimization | `-O2 -g` coop | `-O2`, line tables for LLVM, `-g` coop | `-O2`, line tables for LLVM, `-g` coop | same as `release` |
+| LTO | no | no | ThinLTO of LLVM + coop | ThinLTO of LLVM + coop |
+| Linking | dynamic is fine | static LLVM | static LLVM; on Linux, fully static against musl | same as `release` |
+| libc (Linux) | host's | glibc | musl, with mimalloc as the allocator | same as `release` |
+| Debug info | inline | inline | split into a separate file | split into a separate file |
 
 Notes:
 
@@ -237,19 +241,26 @@ Notes:
   list. `vptr` can't work without RTTI anyway; `coop` uses exactly the same flags
   (`COOP_SANITIZE=undefined`) so the two halves agree. "Full UBSan" therefore means everything in
   `-fsanitize=undefined` except those two.
-- `release` passes its sanitizer flags through `CMAKE_{C,CXX}_FLAGS` instead
+- `hardened` passes its sanitizer flags through `CMAKE_{C,CXX}_FLAGS` instead
   (`-fsanitize=undefined -fsanitize-trap=undefined`, same exclusions and ignore list;
-  `COOP_SANITIZE=undefined-trap` for coop), with `LLVM_ENABLE_LTO=Full` so the installed static
-  archives contain bitcode; `coop`'s link is then one monolithic LTO link over all of LLVM. On
-  Linux this needs `clang`, `lld`, `llvm-ar`, and `llvm-ranlib` of a version that can read LLVM 23
-  bitcode.
+  `COOP_SANITIZE=undefined-trap` for coop). `release` and `hardened` use `LLVM_ENABLE_LTO=Thin`
+  so the installed static archives contain bitcode, and coop links with `COOP_LTO=thin` (CMake
+  also supports `full`, which needs an LLVM prefix built with `LLVM_ENABLE_LTO=Full` and a
+  ~20 GB link; see risk 1). On Linux this needs `clang`, `lld`, `llvm-ar`, and `llvm-ranlib` of a
+  version that can read LLVM 23 bitcode.
+- Every scripted config builds LLVM with `-O2 -DNDEBUG` (LLVM takes `NDEBUG` back out when
+  assertions are on); coop's own code gets `-DNDEBUG` in `release` only.
+- Releases ship both executables. The protocol is stateless, so a client can switch between them
+  freely; the Rhombus library should offer that (and could replay a request that crashed `coop`
+  on `coop-hardened`, to turn a crash or miscompile into an assertion message).
 - Split debug info (`COOP_SPLIT_DEBUG_INFO`): on Linux, link with `-g`, then
   `llvm-objcopy --only-keep-debug` into `coop.debug`, then `--strip-all --add-gnu-debuglink`;
-  this works with full LTO (session 1). On macOS, link with `-Wl,-object_path_lto,<path>` so
-  `dsymutil` can find the LTO object, produce `coop.dSYM`, then `strip -S` (written, untested).
-  LLVM itself gets `-gline-tables-only` in `release` (see open question 2).
+  this works with both ThinLTO and full LTO (session 1). On macOS, link with
+  `-Wl,-object_path_lto,<path>` (a directory for ThinLTO) so `dsymutil` can find the LTO objects,
+  produce `coop.dSYM`, then `strip -S` (written, untested). LLVM itself gets `-gline-tables-only`
+  in `release` and `hardened` (see open question 2).
 - macOS builds set `MACOSX_DEPLOYMENT_TARGET` (default: 13.0) for both LLVM and coop.
-- **Linux `release` is a fully static musl executable** (LLVM, libstdc++ or libc++, and libc all
+- **Linux `release` and `hardened` are fully static musl executables** (LLVM, libstdc++ or libc++, and libc all
   linked in), so it runs on any Linux distribution, glibc- or musl-based, with no libc version
   floor. Details:
   - Trap-only UBSan needs no sanitizer runtime, so musl's weak compiler-rt support doesn't matter
@@ -285,19 +296,19 @@ Notes:
   is needed), with a few checked-in `.bc` files to exercise the bitcode path.
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
   instructions in assembly output, for several targets (x86_64, aarch64, riscv64, wasm32, at least).
-- `ctest` runs the Python suite; CI runs it against both the `test` and the `release` builds.
+- `ctest` runs the Python suite; CI runs it against the `test`, `release`, and `hardened` builds.
 - The Rhombus library has its own `raco test` suite that runs against a built `coop`.
 
 ## CI (draft)
 
 - Runners: `ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64), `macos-15` (aarch64).
 - Toolchains: on Linux, clang/lld/llvm-ar 23 from apt.llvm.org, plus a cached musl sysroot for
-  `release`; on macOS, Xcode's clang and `ld` (or Homebrew `llvm@23` with
+  `release` and `hardened`; on macOS, Xcode's clang and `ld` (or Homebrew `llvm@23` with
   `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
-- Jobs: one LLVM job per (platform, config) for `test` and `release` (6 jobs), each of which
-  restores its prefix from cache and only builds on a miss; then one `coop` job per (platform,
-  config) that builds, runs the tests, and (for `release`) uploads `coop` plus its debug file as
-  artifacts.
+- Jobs: one LLVM job per (platform, config) for `test`, `release`, and `hardened` (9 jobs), each
+  of which restores its prefix from cache and only builds on a miss; then one `coop` job per
+  (platform, config) that builds, runs the tests, and (for `release` and `hardened`) uploads the
+  executable plus its debug file as artifacts.
 - Caching: `actions/cache/restore` + `actions/cache/save` (split, so a built LLVM is saved even if
   later steps fail), keyed on a hash of `scripts/build-llvm.sh`, `scripts/llvm-version`, the
   platform, the config, and the compiler version. A weekly scheduled run restores every cache entry
@@ -313,7 +324,8 @@ Notes:
   Scribble docs), following the layout of the Pille repo. Check the package catalog for name
   clashes before settling on `coop`.
 - Spawns `coop` via `rhombus/subprocess`, under its own custodian. The executable comes from an
-  explicit argument, else the `COOP` environment variable, else `PATH`.
+  explicit argument, else the `COOP` environment variable, else `PATH`; a `~hardened` option
+  picks `coop-hardened` instead (see [Builds](#builds)).
 - stderr is drained continuously by a thread into a bounded buffer (so a chatty `coop` can't block
   on a full pipe), and the tail is attached to crash exceptions.
 - A lock serializes requests per process (one in flight at a time, as the protocol requires).
@@ -340,7 +352,7 @@ Notes:
 
 ## Risks
 
-1. **Monolithic LTO link of all of LLVM. (Materialized; see open question 7.)** Measured in
+1. **Monolithic LTO link of all of LLVM. (Materialized; resolved by switching to ThinLTO.)** Measured in
    session 1 (8 cores, aarch64): the full-LTO link peaks at **20.6 GB** of RSS and takes about
    7 min; with `-g0` for LLVM it is still 16.9 GB. Standard public-repo runners have 16 GB
    (Linux) and 7 GB (`macos-15`); the largest GitHub-hosted macOS arm64 runner
@@ -359,8 +371,7 @@ Notes:
    in 6.5 min and `test` in 9.5 min (excluding `tools/`); expect roughly double on 4-core
    runners. Caching keeps this to cache misses anyway.
 3. **Cache budget/eviction** (see CI): zstd-compressed prefixes are 0.44 GB (`test`) and
-   0.46 GB (`release`, musl) on aarch64 Linux, so six prefixes should fit in 10 GB with room to
-   spare.
+   0.46 GB (`release`, musl, full LTO) on aarch64 Linux, so nine prefixes should fit in 10 GB.
 4. **UBSan findings in LLVM itself.** A full-UBSan LLVM may trip on LLVM bugs in code paths `coop`
    exercises. Handle with LLVM's ignore list plus a project-local one, documenting every entry.
 5. **CI iteration latency**, since only the user can push.
@@ -368,16 +379,16 @@ Notes:
    try (static, no `PT_INTERP`, exceptions and trapping UBSan fine), and with mimalloc the musl
    build is the fastest of the three. Remaining unknown: the x86_64 sysroot, made the same way
    on an x86_64 runner, is untested.
-7. **Release-build performance.** The `release` configuration is ~3.5× slower than an ordinary
-   optimized LLVM on the benchmark, mostly because of assertions (×2.0) and `-Os` (×1.5), then
-   trapping UBSan (×1.5); see open question 8.
+7. **Release-build performance. (Resolved.)** The original single release configuration was
+   ~3.5× slower than an ordinary optimized LLVM on the benchmark: assertions ×2.0, `-Os` ×1.5,
+   trapping UBSan ×1.5. Hence `-O2` everywhere and the separate `release`/`hardened` binaries.
 
 ## Open questions
 
 Defaults in bold are what sessions do until the user says otherwise.
 
 1. Which targets go in the builds? **All of them** (LLVM's `all`). Session 1's measurements don't
-   force a cut by themselves; they feed into question 7.
+   force a cut, now that releases use ThinLTO.
 2. Debug info in `release`: **line tables for LLVM, full `-g` for coop's own code**, or full `-g`
    everywhere, or none for LLVM? Measured: LLVM's line tables add 18% to the full-LTO link's peak
    RSS (20.6 vs 16.9 GB) and make `coop.debug` 169 MB instead of 22 MB; the stripped binary is
@@ -389,18 +400,11 @@ Defaults in bold are what sessions do until the user says otherwise.
 5. Should CI also publish releases (e.g., attach artifacts to tags)? **Not yet**; artifacts only.
 6. Should CI run the Rhombus library's tests (installing a Racket snapshot and Rhombus)? **Yes, on
    x86_64 Linux only**, once the library exists.
-7. **(Blocks session 7.)** How should CI do the `release` link, given that full LTO needs
-   17–21 GB (risk 1)? Options: (a) ThinLTO everywhere (fits free runners; ~10–12% slower);
-   (b) full LTO on paid Linux larger runners (needs a GitHub organization on Team) and ThinLTO
-   or a self-hosted runner for macOS; (c) a self-hosted runner on the user's Mac for macOS
-   releases (full LTO), restricted to pushes/tags/manual runs; (d) fewer targets. Until
-   answered: **full LTO locally; sessions 6–7 build and cache the prefixes as planned but defer
-   the `release` link decision.**
-8. Should `release` trade some of its checking for speed? Measured on the benchmark (no LTO,
-   glibc): LLVM assertions cost ×2.0, `-Os` instead of `-O2` ×1.5 (for 12 MB, 24%, less
-   `.text`; `.rodata`, mostly target tables, is 71.5 MB either way), trapping UBSan ×1.5.
-   Switching `release` to `-O2` looks like a cheap win. Until answered: **as specified
-   (`-Os`, assertions, trapping UBSan).**
+7. ~~How should CI do the release link, given that full LTO needs 17–21 GB?~~ (resolved
+   2026-11-28: ThinLTO everywhere; it fits free runners and costs ~10–12% speed.)
+8. ~~Should the release build trade some checking for speed?~~ (resolved 2026-11-28: `-O2`
+   instead of `-Os`, and two binaries: `coop` without assertions or UBSan, and `coop-hardened`
+   with LLVM assertions and trapping UBSan.)
 
 ## Roadmap
 
@@ -457,15 +461,15 @@ Each session should end with everything committed, building, and its tests passi
       harness.
 
 ### Session 6: CI, part 1 (LLVM builds and caching) — `todo`
-- [ ] Workflow with the six LLVM jobs, toolchain setup, cache restore/save, weekly cache warming.
-- [ ] `actionlint` clean; user pushes and reports; iterate until all six prefixes build and cache.
+- [ ] Workflow with the nine LLVM jobs, toolchain setup, cache restore/save, weekly cache warming.
+- [ ] `actionlint` clean; user pushes and reports; iterate until all nine prefixes build and cache.
 
 ### Session 7: CI, part 2 (coop builds, tests, artifacts) — `todo`
-- [ ] `release` link (LTO mode per open question 7; fully static musl + mimalloc on Linux) and split debug info per
-      platform; verify the Linux binaries have no dynamic dependencies at all and the macOS one
+- [ ] `release` and `hardened` links (ThinLTO; fully static musl + mimalloc on Linux) and split
+      debug info per platform; verify the Linux binaries have no dynamic dependencies at all and the macOS one
       only system libraries (`otool -L`).
 - [ ] Run the test suite against `test` and `release` builds on all three platforms.
-- [ ] Upload `coop` and its debug file per platform as artifacts.
+- [ ] Upload `coop`, `coop-hardened`, and their debug files per platform as artifacts.
 - Sessions 6 and 7 may merge if CI goes smoothly.
 
 ### Session 8: Rhombus library — `todo`
@@ -487,6 +491,8 @@ Each session should end with everything committed, building, and its tests passi
 - Parallel codegen by module splitting inside one request (conflicts with single-threading; probably
   better done by the client).
 - Bitcode/IR utilities: disassemble bitcode to text, strip debug info.
+- Find out why `release` is ~12% slower than Fedora's `libLLVM` on the benchmark (session 1);
+  consider PGO for the release LLVM builds, trained on a representative workload.
 - More hosts (x86_64 macOS, Windows).
 
 ## Session log
@@ -528,3 +534,21 @@ Each session should end with everything committed, building, and its tests passi
   musl + mimalloc took 1.78 s, glibc 1.87 s, plain musl 2.27 s, ThinLTO 1.98 s.
   Other findings: NVPTX can't emit object files (only assembly), which `Compile` must report
   sensibly (session 5). Open questions 7 and 8 are new; 1 and 2 have numbers now.
+- **2026-11-28 (session 1, follow-up)**: Decided with the user: ThinLTO everywhere and `-O2`
+  instead of `-Os` (open questions 7 and 8), and two release binaries: `coop` (`release`: no
+  LLVM assertions, no UBSan) and `coop-hardened` (`hardened`: assertions and trapping UBSan), so
+  clients choose speed or checking per process. Why assertions aren't subsumed by validating the
+  input: ~5% of LLVM's ~32,000 `assert`s are in IR/Bitcode/AsmParser/Linker, where the verifier
+  and bitcode reader cover most of what they guard; the rest check internal invariants of
+  transforms, analyses, codegen, and targets, which valid IR can break. About 17% of an
+  assertion build's profile is the legacy pass manager re-verifying preserved analyses after
+  every codegen pass (`verifyPreservedAnalysis`). Measurements (musl, ThinLTO, `-O2`):
+
+  | | LLVM build | `coop` link (idle) | stripped | benchmark (3 runs / 300 tiny) |
+  |---|---|---|---|---|
+  | `release` | 7.5 min | 1:32 / 3.8 GB | 118 MB | 9.1 s / 0.78 s |
+  | `hardened` | ~7 min | 2:20 / 4.9 GB | 147 MB | 24.8 s / 1.56 s |
+  | `dev` (Fedora's `libLLVM`) | | | | 8.1 s / 0.77 s |
+
+  `release` is still ~12% slower than Fedora's `libLLVM` on the large benchmark, for reasons not
+  yet investigated (Fedora's build flags differ; see the backlog).

@@ -2,11 +2,11 @@
 # Builds and installs the LLVM prefix of one of coop's build configurations (libraries, headers,
 # and CMake package files only); for musl builds, the prefix also gets mimalloc.
 #
-# Usage: build-llvm.sh --config test|release [options]
-#   --prefix DIR        install prefix (default: .llvm/<config>, or .llvm/release-glibc for a
-#                       glibc release build)
-#   --libc glibc|musl   C library of a Linux release build (default: musl); test builds and
-#                       macOS builds always use the system's
+# Usage: build-llvm.sh --config test|release|hardened [options]
+#   --prefix DIR        install prefix (default: .llvm/<config>, or .llvm/<config>-glibc for a
+#                       glibc build of release or hardened)
+#   --libc glibc|musl   C library of a Linux release or hardened build (default: musl); test
+#                       builds and macOS builds always use the system's
 #   --musl-sysroot DIR  sysroot of musl builds (default: .llvm/musl-sysroot, made with
 #                       make-musl-sysroot.sh if it doesn't exist)
 #   --work-dir DIR      directory for downloads, sources, and build trees (default: .llvm)
@@ -51,18 +51,18 @@ done
 os=$(uname -s)
 arch=$(uname -m)
 case "$config" in
-  test|release) ;;
-  *) echo "--config must be test or release" >&2; usage 1 ;;
+  test|release|hardened) ;;
+  *) echo "--config must be test, release, or hardened" >&2; usage 1 ;;
 esac
 if [[ "$os" == Linux ]]; then
   if [[ -z "$libc" ]]; then
-    if [[ "$config" == release ]]; then libc=musl; else libc=glibc; fi
+    if [[ "$config" == test ]]; then libc=glibc; else libc=musl; fi
   fi
   case "$libc" in
     glibc) ;;
     musl)
-      [[ "$config" == release ]] || {
-        echo "musl builds need the release config (the test config needs the UBSan runtime)" >&2
+      [[ "$config" != test ]] || {
+        echo "the test config can't use musl (it needs the UBSan runtime)" >&2
         exit 1
       } ;;
     *) echo "--libc must be glibc or musl" >&2; exit 1 ;;
@@ -73,7 +73,7 @@ else
 fi
 
 name=$config
-[[ "$config" == release && "$libc" == glibc ]] && name=release-glibc
+[[ "$config" != test && "$libc" == glibc ]] && name=$config-glibc
 mkdir -p "$work_dir"
 work_dir=$(cd "$work_dir" && pwd)
 prefix=${prefix:-$work_dir/$name}
@@ -148,7 +148,6 @@ cmake_args=(
   -DLLVM_TARGETS_TO_BUILD=all
   -DLLVM_ENABLE_PROJECTS=
   -DLLVM_ENABLE_RUNTIMES=
-  -DLLVM_ENABLE_ASSERTIONS=ON
   # Without this, tools/ still yields libLTO, libRemarks, and fuzzers, some of which link all of
   # LLVM (with LTO, too, in release builds).
   -DLLVM_INCLUDE_TOOLS=OFF
@@ -170,24 +169,34 @@ cmake_args=(
   -DLLVM_ENABLE_Z3_SOLVER=OFF
 )
 
+# Every config is -O2 (LLVM takes NDEBUG back out when assertions are on).
+cmake_args+=(
+  -DCMAKE_BUILD_TYPE=Release
+  "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG"
+  "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG"
+)
 case "$config" in
   test)
     cmake_args+=(
-      -DCMAKE_BUILD_TYPE=Release
-      -DCMAKE_C_FLAGS_RELEASE=-O2
-      -DCMAKE_CXX_FLAGS_RELEASE=-O2
+      -DLLVM_ENABLE_ASSERTIONS=ON
       # Adds -gline-tables-only and -fno-omit-frame-pointer, too.
       -DLLVM_USE_SANITIZER=Undefined
       -DLLVM_UBSAN_FLAGS="$ubsan -fno-sanitize-recover=all"
     )
     ;;
-  release)
-    flags="-gline-tables-only $ubsan -fsanitize-trap=undefined"
+  release|hardened)
+    flags="-gline-tables-only"
+    if [[ "$config" == hardened ]]; then
+      flags="$flags $ubsan -fsanitize-trap=undefined"
+      cmake_args+=(-DLLVM_ENABLE_ASSERTIONS=ON)
+    else
+      cmake_args+=(-DLLVM_ENABLE_ASSERTIONS=OFF)
+    fi
     cmake_args+=(
-      -DCMAKE_BUILD_TYPE=MinSizeRel
       -DCMAKE_C_FLAGS="$flags"
       -DCMAKE_CXX_FLAGS="$flags"
-      -DLLVM_ENABLE_LTO=Full
+      # Full LTO would need a ~20 GB link; see PLAN.md (risk 1).
+      -DLLVM_ENABLE_LTO=Thin
     )
     ;;
 esac

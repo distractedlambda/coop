@@ -11,18 +11,20 @@ measurements) and commit it with the work.
 
 ## Building
 
-- Three CMake presets (`CMakePresets.json`), each paired with an LLVM install prefix:
+- Four CMake presets (`CMakePresets.json`), each paired with an LLVM install prefix:
   - `dev`: any installed LLVM 23 found the usual way (e.g., a distribution's `libLLVM`), no
     sanitizers. For quick iteration.
   - `test`: `.llvm/test`, built by `scripts/build-llvm.sh --config test` (UBSan with its runtime,
     LLVM assertions on).
-  - `release`: `.llvm/release`, built by `scripts/build-llvm.sh --config release` (full LTO,
-    trapping UBSan, `-Os`, split debug info). On Linux it is a fully static musl executable with
-    mimalloc, built with the host's clang/lld against a sysroot from
+  - `release`: `.llvm/release`, built by `scripts/build-llvm.sh --config release` (ThinLTO,
+    `-O2`, no assertions or sanitizers, split debug info). On Linux it is a fully static musl
+    executable with mimalloc, built with the host's clang/lld against a sysroot from
     `scripts/make-musl-sysroot.sh` (`.llvm/musl-sysroot`, made on demand).
-  - `release-glibc` (Linux only) is `release` against glibc, for comparisons.
+  - `hardened`: `.llvm/hardened` (`--config hardened`), `release` plus LLVM assertions and
+    trapping UBSan; the executable is `coop-hardened`. Releases ship both.
+  - `build-llvm.sh --libc glibc` makes glibc variants of the last two, for comparisons.
 - `cmake --preset <name> && cmake --build --preset <name>`; output lands in `build/<name>/`.
-- Building an LLVM prefix takes on the order of an hour; run it in the background. Pinned versions
+- Building an LLVM prefix takes 6–10 minutes on 8 cores; run it in the background. Pinned versions
   of LLVM, mimalloc, and the Alpine sysroot live in `scripts/versions.sh`.
 - Everything under `.llvm/` (downloads, sources, build trees, prefixes, sysroot) is generated and
   ignored by git. The prefixes can live elsewhere: pass `--prefix` to the script and
