@@ -235,6 +235,7 @@ if [[ "$libc" == musl ]]; then
   cmake -S "$work_dir/src/mimalloc-$MIMALLOC_VERSION" -B "$mimalloc_build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$prefix" \
+    -DCMAKE_INSTALL_LIBDIR=lib \
     -DCMAKE_TOOLCHAIN_FILE="$repo_dir/cmake/musl-toolchain.cmake" \
     -DCOOP_MUSL_SYSROOT="$musl_sysroot" \
     -DCMAKE_AR="$(command -v llvm-ar)" \
