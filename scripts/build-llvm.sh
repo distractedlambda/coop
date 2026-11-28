@@ -149,7 +149,9 @@ cmake_args=(
   -DLLVM_ENABLE_PROJECTS=
   -DLLVM_ENABLE_RUNTIMES=
   -DLLVM_ENABLE_ASSERTIONS=ON
-  -DLLVM_BUILD_TOOLS=OFF
+  # Without this, tools/ still yields libLTO, libRemarks, and fuzzers, some of which link all of
+  # LLVM (with LTO, too, in release builds).
+  -DLLVM_INCLUDE_TOOLS=OFF
   -DLLVM_BUILD_UTILS=OFF
   -DLLVM_INCLUDE_TESTS=OFF
   -DLLVM_INCLUDE_EXAMPLES=OFF
