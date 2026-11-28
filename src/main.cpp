@@ -99,7 +99,10 @@ bool runOnce(StringRef Input, size_t &ObjectSize) {
     return false;
   }
   // Stands in for linking a request's secondary modules into its primary one.
-  if (Linker::linkModules(*M, std::make_unique<Module>("empty", Context)))
+  auto Secondary = std::make_unique<Module>("empty", Context);
+  Secondary->setTargetTriple(M->getTargetTriple());
+  Secondary->setDataLayout(M->getDataLayout());
+  if (Linker::linkModules(*M, std::move(Secondary)))
     return false;
   if (verifyModule(*M, &errs()))
     return false;
