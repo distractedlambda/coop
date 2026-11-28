@@ -1,0 +1,19 @@
+# CMake build trees and local presets
+/build/
+/build-*/
+CMakeUserPresets.json
+
+# Local LLVM source/build/install trees made by scripts/build-llvm.sh
+/.llvm/
+
+# Racket
+compiled/
+
+# Python
+__pycache__/
+*.pyc
+
+# Split debug info and other build outputs
+*.dwo
+*.dwp
+*.dSYM/
