@@ -1,0 +1,140 @@
+cmake_minimum_required(VERSION 3.25)
+
+# The same default as scripts/build-llvm.sh gives LLVM.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET
+    AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+  set(CMAKE_OSX_DEPLOYMENT_TARGET 13.0 CACHE STRING "Minimum macOS version")
+endif()
+
+project(coop VERSION 0.1.0 LANGUAGES C CXX)
+
+# Configurations are normally chosen with the presets in CMakePresets.json (dev, test, release);
+# see PLAN.md for what each one is for.
+
+# Set by cmake/musl-toolchain.cmake.
+if(COOP_MUSL_TRIPLE)
+  set(coop_musl ON)
+else()
+  set(coop_musl OFF)
+endif()
+
+set(COOP_LLVM_PREFIX "" CACHE PATH
+  "LLVM install prefix made by scripts/build-llvm.sh (empty: find any LLVM 23 the usual way)")
+set(COOP_SANITIZE "none" CACHE STRING
+  "UBSan mode: none, undefined (with the runtime, no recovery), or undefined-trap (no runtime)")
+set_property(CACHE COOP_SANITIZE PROPERTY STRINGS none undefined undefined-trap)
+option(COOP_LTO "Link coop and LLVM with full (monolithic) LTO" OFF)
+option(COOP_LINK_LLVM_DYLIB "Link against libLLVM instead of LLVM's static libraries" OFF)
+option(COOP_SPLIT_DEBUG_INFO "Move coop's debug info into a separate file after linking" OFF)
+option(COOP_MIMALLOC "Link mimalloc from the LLVM prefix as the process allocator (default: on for musl)"
+  ${coop_musl})
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+#=== LLVM ==========================================================================================
+
+# LLVM's package version file only accepts requests for a particular major.minor version.
+if(COOP_LLVM_PREFIX)
+  find_package(LLVM REQUIRED CONFIG PATHS "${COOP_LLVM_PREFIX}" NO_DEFAULT_PATH)
+else()
+  find_package(LLVM REQUIRED CONFIG)
+endif()
+if(NOT LLVM_VERSION_MAJOR EQUAL 23)
+  message(FATAL_ERROR "coop needs LLVM 23, but found ${LLVM_PACKAGE_VERSION} in ${LLVM_DIR}")
+endif()
+message(STATUS "Using LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
+
+add_library(coop_llvm INTERFACE)
+target_include_directories(coop_llvm SYSTEM INTERFACE ${LLVM_INCLUDE_DIRS})
+separate_arguments(llvm_definitions NATIVE_COMMAND "${LLVM_DEFINITIONS}")
+target_compile_definitions(coop_llvm INTERFACE ${llvm_definitions})
+if(COOP_LINK_LLVM_DYLIB)
+  if(NOT TARGET LLVM)
+    message(FATAL_ERROR "COOP_LINK_LLVM_DYLIB is on, but this LLVM has no libLLVM")
+  endif()
+  target_link_libraries(coop_llvm INTERFACE LLVM)
+else()
+  llvm_map_components_to_libnames(llvm_libs
+    core analysis bitreader bitwriter irreader irprinter linker passes ipo target targetparser mc
+    support
+    AllTargetsAsmParsers AllTargetsCodeGens AllTargetsDescs AllTargetsInfos)
+  target_link_libraries(coop_llvm INTERFACE ${llvm_libs})
+endif()
+
+#=== Compiler flags ================================================================================
+
+# coop has to agree with LLVM about RTTI and exceptions (LLVM normally has neither).
+add_library(coop_flags INTERFACE)
+if(NOT LLVM_ENABLE_RTTI)
+  target_compile_options(coop_flags INTERFACE -fno-rtti)
+endif()
+if(NOT LLVM_ENABLE_EH)
+  target_compile_options(coop_flags INTERFACE -fno-exceptions)
+endif()
+target_compile_options(coop_flags INTERFACE -Wall -Wextra -Wno-unused-parameter)
+
+# The same UBSan flags as scripts/build-llvm.sh gives LLVM.
+set(ubsan_flags
+  -fsanitize=undefined -fno-sanitize=vptr,function
+  "-fsanitize-ignorelist=${CMAKE_CURRENT_SOURCE_DIR}/cmake/ubsan-ignorelist.txt")
+if(COOP_SANITIZE STREQUAL "undefined")
+  list(APPEND ubsan_flags -fno-sanitize-recover=all -fno-omit-frame-pointer)
+elseif(COOP_SANITIZE STREQUAL "undefined-trap")
+  list(APPEND ubsan_flags -fsanitize-trap=undefined)
+elseif(NOT COOP_SANITIZE STREQUAL "none")
+  message(FATAL_ERROR "Unknown COOP_SANITIZE: ${COOP_SANITIZE}")
+endif()
+if(NOT COOP_SANITIZE STREQUAL "none")
+  target_compile_options(coop_flags INTERFACE ${ubsan_flags})
+  target_link_options(coop_flags INTERFACE ${ubsan_flags})
+endif()
+
+if(COOP_LTO)
+  target_compile_options(coop_flags INTERFACE -flto=full)
+  target_link_options(coop_flags INTERFACE -flto=full)
+  if(APPLE)
+    # Keep the LTO object file around, so dsymutil can find the debug info in it.
+    set(coop_lto_object "${CMAKE_CURRENT_BINARY_DIR}/coop-lto.o")
+    target_link_options(coop_flags INTERFACE "LINKER:-object_path_lto,${coop_lto_object}")
+  endif()
+endif()
+
+#=== coop ==========================================================================================
+
+add_executable(coop src/main.cpp)
+target_link_libraries(coop PRIVATE coop_flags coop_llvm)
+target_compile_definitions(coop PRIVATE COOP_VERSION="${PROJECT_VERSION}")
+
+if(COOP_MIMALLOC)
+  # Linked as a plain object file (rather than from an archive), so its malloc, free, and so on
+  # take the place of the C library's.
+  find_file(COOP_MIMALLOC_OBJECT mimalloc.o
+    PATHS "${COOP_LLVM_PREFIX}/lib" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+  if(NOT COOP_MIMALLOC_OBJECT)
+    message(FATAL_ERROR "COOP_MIMALLOC is on, but ${COOP_LLVM_PREFIX}/lib has no mimalloc.o")
+  endif()
+  target_sources(coop PRIVATE "${COOP_MIMALLOC_OBJECT}")
+endif()
+
+if(COOP_SPLIT_DEBUG_INFO)
+  if(APPLE)
+    find_program(DSYMUTIL dsymutil REQUIRED)
+    add_custom_command(TARGET coop POST_BUILD
+      COMMAND "${DSYMUTIL}" "$<TARGET_FILE:coop>" -o "$<TARGET_FILE:coop>.dSYM"
+      COMMAND strip -S "$<TARGET_FILE:coop>"
+      COMMENT "Splitting coop's debug info into coop.dSYM"
+      VERBATIM)
+  else()
+    find_program(LLVM_OBJCOPY NAMES llvm-objcopy objcopy REQUIRED)
+    add_custom_command(TARGET coop POST_BUILD
+      COMMAND "${LLVM_OBJCOPY}" --only-keep-debug "$<TARGET_FILE:coop>" "$<TARGET_FILE:coop>.debug"
+      COMMAND "${LLVM_OBJCOPY}" --strip-all "--add-gnu-debuglink=$<TARGET_FILE:coop>.debug"
+        "$<TARGET_FILE:coop>"
+      COMMENT "Splitting coop's debug info into coop.debug"
+      VERBATIM)
+  endif()
+endif()
+
+install(TARGETS coop)

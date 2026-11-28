@@ -1,0 +1,75 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++"
+      }
+    },
+    {
+      "name": "dev",
+      "inherits": "base",
+      "displayName": "dev: any installed LLVM 23, libLLVM, no sanitizers",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g",
+        "COOP_LINK_LLVM_DYLIB": "ON"
+      }
+    },
+    {
+      "name": "test",
+      "inherits": "base",
+      "displayName": "test: .llvm/test, full UBSan, LLVM assertions",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_CXX_FLAGS_RELWITHDEBINFO": "-O2 -g",
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/test",
+        "COOP_SANITIZE": "undefined"
+      }
+    },
+    {
+      "name": "release-common",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "MinSizeRel",
+        "CMAKE_CXX_FLAGS_MINSIZEREL": "-Os -g",
+        "COOP_SANITIZE": "undefined-trap",
+        "COOP_LTO": "ON",
+        "COOP_SPLIT_DEBUG_INFO": "ON"
+      }
+    },
+    {
+      "name": "release",
+      "inherits": "release-common",
+      "displayName": "release: .llvm/release, full LTO, trapping UBSan; static musl on Linux",
+      "toolchainFile": "${sourceDir}/cmake/release-toolchain.cmake",
+      "cacheVariables": {
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release"
+      }
+    },
+    {
+      "name": "release-glibc",
+      "inherits": "release-common",
+      "displayName": "release-glibc: .llvm/release-glibc, like release but against glibc",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": {
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release-glibc",
+        "CMAKE_EXE_LINKER_FLAGS": "-fuse-ld=lld"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "test", "configurePreset": "test" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "release-glibc", "configurePreset": "release-glibc" }
+  ]
+}
