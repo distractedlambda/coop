@@ -59,7 +59,7 @@ inputs=(
   cmake/musl-toolchain.cmake
   cmake/ubsan-ignorelist.txt
 )
-if command -v sha256sum >/dev/null; then sha256=(sha256sum); else sha256=(shasum -a 256); fi
+if command -v shasum >/dev/null; then sha256=(shasum -a 256); else sha256=(sha256sum); fi
 hash=$(cd "$repo_dir" && cat "${inputs[@]}" | "${sha256[@]}" | cut -c 1-16)
 
 key="llvm-$epoch-$config-$(echo "$os" | tr '[:upper:]' '[:lower:]')-$arch-$toolchain-$hash"

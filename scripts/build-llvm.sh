@@ -98,13 +98,18 @@ if [[ "$libc" == musl ]]; then
   musl_sysroot=$(cd "$musl_sysroot" && pwd)
 fi
 
-# Checks a file's SHA-256 (sha256sum on Linux, shasum on macOS).
+# Checks a file's SHA-256 by comparing digests, since `-c` takes different options in GNU's
+# sha256sum and in the BSD sha256sum of recent macOS versions. Prefers Perl's shasum (macOS always
+# has it), which prints the same thing everywhere.
 check_sha256() {
-  if command -v sha256sum >/dev/null; then
-    echo "$1  $2" | sha256sum -c --status
+  [[ -f "$2" ]] || return 1
+  local digest
+  if command -v shasum >/dev/null; then
+    digest=$(shasum -a 256 "$2")
   else
-    echo "$1  $2" | shasum -a 256 -c --status
+    digest=$(sha256sum "$2")
   fi
+  [[ "${digest%% *}" == "$1" ]]
 }
 
 # Downloads a file to $work_dir/downloads unless a copy with the right SHA-256 is already there.

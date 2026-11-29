@@ -788,3 +788,8 @@ Each session should end with everything committed, building, and its tests passi
   `hardened` 2:56), all 127 tests passed on all three, and the two musl executables are fully
   static. Compressed cache entries (`zstd -3 --long=30` of the local prefixes): `test` 254 MB,
   `release` 317 MB, `hardened` 557 MB, sysroot 63 MB.
+  First CI run (2026-11-29): the Linux jobs installed the toolchain on both architectures; the
+  macOS jobs failed at once because `macos-15` (15.8, Xcode 16.4, Apple clang-1700.0.13.5) now has
+  a BSD `sha256sum` without GNU's `--status`, so `build-llvm.sh` compares digests itself now
+  (preferring `shasum`). That changes the cache keys, so the next run rebuilds the Linux prefixes
+  too.
