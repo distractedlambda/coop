@@ -436,14 +436,18 @@ Defaults in bold are what sessions do until the user says otherwise.
 8. ~~Should the release build trade some checking for speed?~~ (resolved 2026-11-28: `-O2`
    instead of `-Os`, and two binaries: `coop` without assertions or UBSan, and `coop-hardened`
    with LLVM assertions and trapping UBSan.)
-9. Per-request loop and SLP vectorization: **not offered** (session 4). In LLVM 23, parsing a
-   preset pipeline (`default<O2>`, `lto<O3>`, ...) overwrites the pass builder's
-   `LoopVectorization` and `SLPVectorization` tuning options from the level (on at O2/O3, as in
-   clang), and `PassBuilder`'s tuning options are private, so a request can't override them; only
-   LLVM's process-wide `-vectorize-loops=false`/`-vectorize-slp=false` can. The alternative would
-   be for coop to recognize the preset names itself and build those pipelines through
-   `buildPerModuleDefaultPipeline` and friends, which works only for a pipeline that is exactly one
-   preset (not, e.g., `default<O2>,globaldce`). Worth it?
+9. ~~Per-request loop and SLP vectorization, and structured pipelines~~ (resolved 2026-11-28:
+   pipelines are text only, warts and all). Background, for revisiting: in LLVM 23, parsing a
+   preset (`default<O2>`, `lto<O3>`, ...) runs `setupOptionsForPipelineAlias`, which overwrites
+   the pass builder's `LoopVectorization` and `SLPVectorization` tuning options from the level (on
+   at O2/O3, as in clang) and then calls the same `build...Pipeline` function clang calls; the
+   C API's `LLVMRunPasses` has the same problem. So requests can't control vectorization in a
+   preset, except by spelling out the expanded pipeline (`opt -print-pipeline-passes`) or with
+   the process-wide `-vectorize-loops=false`/`-vectorize-slp=false`. Otherwise text presets equal
+   the C++ calls: `thinlto<>`/`lto<>` pass null summary indexes, which coop (no linker, no index)
+   would pass anyway. LLVM has no data-level pass registry besides the text grammar, so a
+   structured alternative would be a preset (kind, level, tuning options) built through the C++
+   API, plus text pipelines at extension points (as `opt -passes-ep-*` does) or after it.
 
 ## Roadmap
 

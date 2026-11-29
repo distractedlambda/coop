@@ -311,8 +311,10 @@ The `options` say what to run:
   level. LLVM's command-line options can change some defaults too (e.g., coop's command line can
   include `-enable-merge-functions`).
 - Loop and SLP vectorization aren't options: LLVM's preset pipelines turn both on at `O2` and
-  `O3` and off at `O0` and `O1` (as clang does), whatever a client asks for. They can be turned
-  off for a whole process with LLVM's `-vectorize-loops=false` and `-vectorize-slp=false`.
+  `O3` and off at `O0` and `O1` (as clang does). A pipeline can control them by naming its passes
+  itself (e.g., `loop-vectorize<vectorize-forced-only>`, as in the expanded pipeline that
+  `opt -passes='default<O3>' -print-pipeline-passes` prints), and LLVM's `-vectorize-loops=false`
+  and `-vectorize-slp=false` turn them off for a whole process.
 
 Optimization remarks are diagnostics of severity `remark`, but only those that coop's command line
 enables, with LLVM's `-pass-remarks=<regex>`, `-pass-remarks-missed=<regex>`, and
