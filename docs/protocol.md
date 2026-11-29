@@ -94,16 +94,16 @@ too. A diagnostic of severity `error` normally comes with an error response.
 | 5 | `link_failure` | linking a request's modules failed |
 | 6 | `verification_failure` | the IR verifier rejected a module |
 | 7 | `unknown_target` | no registered target matches the triple |
-| 8 | `invalid_target_spec` | the CPU or the feature string is invalid for the target |
+| 8 | `invalid_target_spec` | the target spec is invalid: a CPU or feature the target lacks, or no triple where one is needed |
 | 9 | `target_mismatch` | a module's triple or data layout conflicts with the target |
 | 10 | `invalid_pipeline` | an optimization pipeline doesn't parse |
 | 11 | `codegen_failure` | code generation failed |
 | 12 | `unsupported` | the target can't do what was asked (e.g., NVPTX can't emit object files) |
+| 13 | `optimization_failure` | an optimization pass reported an error |
 | 255 | `internal_error` | a bug in `coop` |
 
-Codes 4–6 and 9–11 belong to request kinds that don't exist yet; their exact use will be settled
-as those kinds are implemented. The message is for humans, and its wording isn't part of the
-protocol.
+Code 11 belongs to a request kind that doesn't exist yet; its exact use will be settled when that
+kind is implemented. The message is for humans, and its wording isn't part of the protocol.
 
 ## Versioning
 
@@ -149,6 +149,40 @@ target_spec = option<string> triple    -- absent: the request kind's default
    anything else is `invalid_target_spec`. Later items override earlier ones, and enabling or
    disabling a feature also enables or disables the features it implies or that imply it, as
    LLVM's subtarget logic decides.
+
+### Modules
+
+Requests that take IR take one or more modules, which act as one:
+
+```
+modules = list<bytes> modules           -- bitcode or textual IR; the primary module first
+          bool        link_only_needed
+```
+
+The list must have at least one module, or the request is `malformed_request`. Modules are
+numbered from 1 in error messages. `coop` loads them as follows; each step's failure is an error
+response.
+
+1. Each module is parsed, as bitcode if it starts with bitcode's magic number and as textual IR
+   otherwise (which is convenient for tests and debugging; bitcode is faster to read). A module
+   that doesn't parse is `invalid_module`, and so is bitcode that LLVM 23 can't read (e.g., from
+   a newer LLVM). Parsing upgrades IR from older LLVMs, and it drops debug info that's invalid,
+   with a warning diagnostic. LLVM's bitcode reader isn't hardened against corrupt input, though:
+   bitcode that was damaged (e.g., truncated or with bytes flipped) usually gets
+   `invalid_module`, but can also crash `coop`, e.g. on a failed assertion.
+2. Each module is checked by LLVM's IR verifier, and one it rejects is `verification_failure`.
+3. Modules 2 to *n* are linked into the primary module, in order, by LLVM's IR linker. If
+   `link_only_needed` is true, a later module contributes only the definitions needed to resolve
+   references that are still undefined at that point (as for a library); otherwise it contributes
+   all of its definitions. Conflicting definitions of a symbol and other failures are
+   `link_failure`. The linked module keeps the primary module's triple and data layout; the
+   linker reports a warning diagnostic for a later module whose triple or data layout differs.
+
+The linked module is then reconciled with the request's target, if it has one: a module without
+a triple gets the target's, and a module with a triple whose normalized form differs from the
+target's (normalized) triple is `target_mismatch`; likewise, a module without a data layout gets
+the target's, and a module with a data layout that differs from the target's (in meaning, not
+just in spelling) is `target_mismatch`.
 
 ## Request kinds
 
@@ -220,7 +254,76 @@ for), the host's for `native`, or, for an empty one, whatever name the target gi
 string turned on, including features that only describe the triple (e.g., x86-64's `64bit-mode`)
 or tune scheduling.
 
+### 4: `Optimize`
+
+Runs an optimization pipeline over a module and returns the result.
+
+```
+request = modules             modules
+          option<target_spec> target         -- the triple defaults to the primary module's
+          optimize_options    options
+          u8                  output_format  -- 0 bitcode | 1 textual IR
+result  = bytes               module         -- in the output format
+
+optimize_options = string               pipeline
+                   option<list<string>> preserve
+                   option<bool>         loop_interleaving   -- default: true
+                   option<bool>         loop_unrolling      -- default: true
+                   option<bool>         merge_functions     -- default: false
+                   option<i32>          inliner_threshold   -- default: -1
+```
+
+The modules are loaded as [above](#modules). The target is then chosen as follows:
+
+- With a target spec, the target is the spec's, resolved with the primary module's triple as the
+  default; if the spec has no triple and the module has none either, the error is
+  `invalid_target_spec`.
+- Without a target spec, if the module has a triple, the target is the one a spec with no triple,
+  CPU, or features would give: the module's triple, the target's default CPU, and no extra
+  features. (Functions' own `target-cpu` and `target-features` attributes apply as usual in either
+  case.)
+- Without a target spec and without a triple in the module, there is no target: the pipeline runs
+  with LLVM's target-independent defaults (e.g., for cost models), and nothing is reconciled.
+
+With a target, the module is reconciled with it as [above](#modules), and the pipeline runs with
+that target's `TargetMachine` (at the default code generation optimization level), so that
+target-specific analyses and passes are accurate.
+
+The `options` say what to run:
+
+- `pipeline` is a pipeline in the textual syntax of LLVM's new pass manager, as `opt -passes=`
+  takes it: e.g., `default<O2>`, `default<Oz>`, `lto<O3>`, or `function(instcombine),globaldce`.
+  An empty pipeline runs no passes, which makes `Optimize` a request to load, link, reconcile,
+  and verify modules (and to convert between bitcode and textual IR). A pipeline that doesn't
+  parse is `invalid_pipeline`. `coop` doesn't restrict which passes a pipeline names: passes that
+  print write to stderr, and the few that write files (e.g., `dot-cfg`) write them to `coop`'s
+  working directory.
+- `preserve`, if present, internalizes the module before the pipeline runs: every function,
+  global variable, alias, and ifunc that the module defines with external linkage becomes
+  internal, except those named in the list (by their IR names). The pipeline can then delete what
+  nothing uses any more (every `default<...>` pipeline can). As with LLVM's `internalize` pass,
+  the members of `llvm.used`, LLVM's special globals (`llvm.global_ctors` and so on), and the
+  members of a comdat that keeps an external member stay as they are. A name in the list that the
+  module doesn't define gets a warning diagnostic.
+- The rest are LLVM's pipeline tuning options, which `default<...>` and the other preset pipelines
+  consult; an absent option has its default (LLVM's, listed above). `inliner_threshold`
+  overrides the inliner's threshold, and -1 means the default for the pipeline's optimization
+  level. LLVM's command-line options can change some defaults too (e.g., coop's command line can
+  include `-enable-merge-functions`).
+- Loop and SLP vectorization aren't options: LLVM's preset pipelines turn both on at `O2` and
+  `O3` and off at `O0` and `O1` (as clang does), whatever a client asks for. They can be turned
+  off for a whole process with LLVM's `-vectorize-loops=false` and `-vectorize-slp=false`.
+
+Optimization remarks are diagnostics of severity `remark`, but only those that coop's command line
+enables, with LLVM's `-pass-remarks=<regex>`, `-pass-remarks-missed=<regex>`, and
+`-pass-remarks-analysis=<regex>` options. If a pass reports an error diagnostic, the error is
+`optimization_failure`. After the pipeline, the verifier checks the module again; if it rejects
+it, the error is `verification_failure` (which means a bug in LLVM, or a pipeline that included
+passes that only work in particular combinations).
+
+The result is the module as bitcode, as LLVM 23 writes it, or as textual IR.
+
 ### Reserved kinds
 
-Kinds 4 and 5 are reserved for `Optimize` and `Compile`, which later sessions of the plan add (see
-`PLAN.md` for their drafts). Until then, they are unknown request kinds.
+Kind 5 is reserved for `Compile`, which a later session of the plan adds (see `PLAN.md` for its
+draft). Until then, it is an unknown request kind.

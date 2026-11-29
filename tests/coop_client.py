@@ -13,6 +13,7 @@ class RequestKind(enum.IntEnum):
     INFO = 1
     LIST_TARGETS = 2
     DESCRIBE_TARGET = 3
+    OPTIMIZE = 4
 
 
 class Severity(enum.IntEnum):
@@ -35,6 +36,7 @@ class ErrorCode(enum.IntEnum):
     INVALID_PIPELINE = 10
     CODEGEN_FAILURE = 11
     UNSUPPORTED = 12
+    OPTIMIZATION_FAILURE = 13
     INTERNAL_ERROR = 255
 
 
@@ -48,6 +50,11 @@ class ObjectFormat(enum.IntEnum):
     SPIRV = 6
     WASM = 7
     XCOFF = 8
+
+
+class OutputFormat(enum.IntEnum):
+    BITCODE = 0
+    TEXT = 1
 
 
 # Exit statuses.
@@ -212,6 +219,35 @@ def encode_target_spec(e, triple=None, cpu="", features=""):
     return e
 
 
+def encode_modules(e, modules, link_only_needed=False):
+    """Appends a modules structure to an Encoder; modules are bytes or str (textual IR)."""
+    e.list([m.encode("utf-8") if isinstance(m, str) else m for m in modules], Encoder.bytes)
+    e.bool(link_only_needed)
+    return e
+
+
+def encode_optimize_options(e, pipeline="", preserve=None, loop_interleaving=None,
+                            loop_unrolling=None, merge_functions=None, inliner_threshold=None):
+    """Appends an optimize_options structure to an Encoder; None means absent."""
+    e.string(pipeline)
+    e.option(preserve, lambda e, names: e.list(names, Encoder.string))
+    for flag in (loop_interleaving, loop_unrolling, merge_functions):
+        e.option(flag, Encoder.bool)
+    e.option(inliner_threshold, Encoder.i32)
+    return e
+
+
+def optimize_body(modules, link_only_needed=False, target=None, output_format=OutputFormat.TEXT,
+                  **options):
+    """Encodes an Optimize request; target is None or a dict of encode_target_spec's keyword
+    arguments, and options are encode_optimize_options's."""
+    e = encode_modules(Encoder().u8(RequestKind.OPTIMIZE), modules, link_only_needed)
+    e.option(target, lambda e, t: encode_target_spec(e, **t))
+    encode_optimize_options(e, **options)
+    e.u8(output_format)
+    return e.build()
+
+
 def decode_target(d):
     return {"name": d.string(), "description": d.string(), "has_target_machine": d.bool()}
 
@@ -315,6 +351,15 @@ class Coop:
     def describe_target(self, triple=None, cpu="", features=""):
         body = encode_target_spec(Encoder().u8(RequestKind.DESCRIBE_TARGET), triple, cpu, features)
         return self.request(body.build(), decode_target_description).result
+
+    def optimize(self, modules, **kwargs):
+        """Sends an Optimize request (see optimize_body) and returns its Response, whose result is
+        the module: bytes for bitcode, str for textual IR."""
+        text = kwargs.get("output_format", OutputFormat.TEXT) == OutputFormat.TEXT
+        response = self.request(optimize_body(modules, **kwargs), Decoder.bytes)
+        if text:
+            response.result = response.result.decode("utf-8", errors="replace")
+        return response
 
     # Lifecycle.
 

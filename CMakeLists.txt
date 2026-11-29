@@ -120,9 +120,13 @@ endif()
 
 add_executable(coop
   src/bench.cpp
+  src/diagnostics.cpp
   src/handlers/info.cpp
+  src/handlers/optimize.cpp
   src/handlers/targets.cpp
   src/main.cpp
+  src/modules.cpp
+  src/optimize.cpp
   src/protocol.cpp
   src/server.cpp
   src/target.cpp

@@ -20,6 +20,7 @@ enum class RequestKind : uint8_t {
   Info = 1,
   ListTargets = 2,
   DescribeTarget = 3,
+  Optimize = 4,
 };
 
 enum class Status : uint8_t {
@@ -48,6 +49,7 @@ enum class ErrorCode : uint8_t {
   InvalidPipeline = 10,
   CodegenFailure = 11,
   Unsupported = 12,
+  OptimizationFailure = 13,
   InternalError = 255,
 };
 
@@ -117,6 +119,7 @@ using Handler = llvm::Error (*)(RequestContext &Ctx);
 llvm::Error handleInfo(RequestContext &Ctx);
 llvm::Error handleListTargets(RequestContext &Ctx);
 llvm::Error handleDescribeTarget(RequestContext &Ctx);
+llvm::Error handleOptimize(RequestContext &Ctx);
 
 } // namespace coop
 

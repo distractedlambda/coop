@@ -6,7 +6,9 @@
 
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/Support/Endian.h"
 #include "llvm/Support/Error.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -85,6 +87,9 @@ public:
   void u64(uint64_t V);
   void boolean(bool V) { u8(V ? 1 : 0); }
   void bytes(llvm::StringRef V);
+  /// Writes bytes whose contents \p Write writes to the raw_ostream it gets, straight into the
+  /// buffer (rather than into a copy first).
+  template <typename Fn> void bytesWith(Fn Write);
   void string(llvm::StringRef V) { bytes(V); }
   void optionTag(bool Present) { u8(Present ? 1 : 0); }
   void listCount(size_t Count);
@@ -97,6 +102,21 @@ private:
   llvm::SmallVectorImpl<char> &Out;
   bool Failed = false;
 };
+
+template <typename Fn> void Writer::bytesWith(Fn Write) {
+  size_t Start = Out.size();
+  u32(0);
+  {
+    llvm::raw_svector_ostream OS(Out);
+    Write(static_cast<llvm::raw_ostream &>(OS));
+  }
+  size_t Length = Out.size() - Start - 4;
+  if (Length > UINT32_MAX) {
+    Failed = true;
+    return;
+  }
+  llvm::support::endian::write32le(Out.data() + Start, static_cast<uint32_t>(Length));
+}
 
 } // namespace coop::wire
 

@@ -104,6 +104,8 @@ rhombus/coop/                       umbrella package: Rhombus tests and Scribble
   convenience for tests and debugging.
 - **Linking**: modules 2..n are linked into module 1 with `llvm::Linker::linkModules`, in order. A
   per-request flag selects `Linker::LinkOnlyNeeded` (treat the secondary modules like libraries).
+  (Session 4 implemented loading, linking, and reconciliation in `src/modules.cpp`, as specified
+  under "Modules" in `docs/protocol.md`.)
 - **Target resolution** (shared by the target, optimize, and compile requests; `src/target.cpp`
   since session 3, specified under "Target specs" in `docs/protocol.md`): a *target spec* of
   triple, CPU, and feature string. The triple defaults to the primary module's triple (or the
@@ -111,14 +113,15 @@ rhombus/coop/                       umbrella package: Rhombus tests and Scribble
   features, for the host's architecture only. CPUs and features are checked against the target's
   tables before LLVM sees them (LLVM would only print a warning and ignore them). From the spec,
   build a `TargetMachine`. If the module has no data layout, set the target's; if it has a
-  different one, that's an error. If the spec's triple differs from the module's non-empty triple,
-  that's an error too (draft; may become an override).
-- The verifier runs on the linked input before any pass and on the output (cheap relative to
-  optimization; avoids confusing crashes deep inside passes).
+  different one (compared as `DataLayout`s, not strings), that's an error. If the target's triple
+  differs from the module's non-empty triple (both normalized), that's an error too.
+- The verifier runs on each input module before linking (so errors name the module) and on the
+  output of the pipeline (cheap relative to optimization; avoids confusing crashes deep inside
+  passes).
 
 ### Source structure (draft)
 
-Sessions 4–5 add the files not yet written.
+Session 5 adds the files not yet written.
 
 - `wire.{h,cpp}`: frame I/O and a bounds-checked reader/writer for the primitive encodings. The
   reader's failures are sticky (reads after one return zeros), so a handler decodes a whole
@@ -128,9 +131,13 @@ Sessions 4–5 add the files not yet written.
   (`RequestContext`: the request's reader, a writer for the result, the diagnostics list).
 - `server.{h,cpp}`: the request loop, dispatch by kind, response assembly, and the hidden
   `-coop-test-hook` that misbehaves on purpose for the tests.
-- `modules.{h,cpp}`: loading, linking, verification, triple/data-layout reconciliation.
+- `modules.{h,cpp}`: decoding `modules`, loading, linking, verification, triple/data-layout
+  reconciliation (session 4).
+- `optimize.{h,cpp}`: decoding `optimize_options`, internalizing, and running a pipeline, shared by
+  `Optimize` and `Compile` (session 4).
 - `target.{h,cpp}`: target-spec decoding and resolution, `TargetMachine` construction (session 3).
-- `diagnostics.{h,cpp}`: context diagnostic handler; error type carrying a code and diagnostics.
+- `diagnostics.{h,cpp}`: the context diagnostic handler, which appends to the response's
+  diagnostics (respecting LLVM's remark filters) and keeps error diagnostics from exiting.
 - `handlers/{info,targets,optimize,compile}.cpp`: one file per request kind.
 - `main.cpp`: process setup (stdout protection, SIGPIPE, fatal-error handler, target
   initialization, `cl::opt` parsing).
@@ -144,8 +151,8 @@ Sessions 4–5 add the files not yet written.
 **[`docs/protocol.md`](docs/protocol.md) is the authoritative spec** (since session 2) for the
 transport, exit statuses, encoding, framing, responses, diagnostics, error codes, versioning, and
 every implemented request kind. The encoding and message sections below are the original draft,
-kept for history; the request kinds not yet in the spec (4 and 5) are still drafts here, and each
-session that implements one moves it into the spec.
+kept for history; the request kind not yet in the spec (5) is still a draft here, and the session
+that implements it moves it into the spec.
 
 ### Encoding (superseded by `docs/protocol.md`)
 
@@ -172,7 +179,7 @@ Error codes (draft): malformed request, unknown request kind, invalid module (pa
 link failure, verification failure, unknown/unsupported target, invalid target spec (CPU/features),
 data-layout/triple mismatch, invalid pass pipeline, codegen failure.
 
-### Request kinds (draft for kinds 4 and 5; 1–3 are superseded by `docs/protocol.md`)
+### Request kinds (draft for kind 5; 1–4 are superseded by `docs/protocol.md`)
 
 Common structures:
 
@@ -194,7 +201,8 @@ modules     = list<bytes> (primary first), bool link_only_needed
    effective features for the spec's CPU and feature string). Clients can derive anything else
    about type sizes/alignments from the data layout string.
 4. **`Optimize`** (`modules`, `option<target_spec>`, `optimize_options`, `u8 output_format`) →
-   `bytes module`.
+   `bytes module`. (Superseded by the spec since session 4, which dropped the vectorization
+   options; see open question 9.)
    - `optimize_options` = `string pipeline` (new-PM textual pipeline, as for `opt -passes=`, e.g.
      `default<O3>`, `default<Oz>`, `lto<O2>`; empty means "no passes", which makes `Optimize` a
      link-and-verify request), `option<list<string>> preserve` (if present, internalize every
@@ -314,8 +322,9 @@ Notes:
 - The hidden `-coop-test-hook=<stdout|fatal-error|abort|ubsan>` option makes `coop` misbehave
   at the start of every request, so the tests can check stdout protection and how each kind of
   crash is reported.
-- Test modules live as `.ll` files under `tests/inputs/` (textual IR is accepted, so no `llvm-as`
-  is needed), with a few checked-in `.bc` files to exercise the bitcode path.
+- Test modules are textual IR in the test files themselves (textual IR is accepted, so no
+  `llvm-as` is needed); the bitcode path is exercised by round trips through `Optimize`'s bitcode
+  output rather than by checked-in `.bc` files.
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
   instructions in assembly output, for several targets (x86_64, aarch64, riscv64, wasm32, at least).
 - `ctest` runs the Python suite; CI runs it against the `test`, `release`, and `hardened` builds.
@@ -427,6 +436,14 @@ Defaults in bold are what sessions do until the user says otherwise.
 8. ~~Should the release build trade some checking for speed?~~ (resolved 2026-11-28: `-O2`
    instead of `-Os`, and two binaries: `coop` without assertions or UBSan, and `coop-hardened`
    with LLVM assertions and trapping UBSan.)
+9. Per-request loop and SLP vectorization: **not offered** (session 4). In LLVM 23, parsing a
+   preset pipeline (`default<O2>`, `lto<O3>`, ...) overwrites the pass builder's
+   `LoopVectorization` and `SLPVectorization` tuning options from the level (on at O2/O3, as in
+   clang), and `PassBuilder`'s tuning options are private, so a request can't override them; only
+   LLVM's process-wide `-vectorize-loops=false`/`-vectorize-slp=false` can. The alternative would
+   be for coop to recognize the preset names itself and build those pipelines through
+   `buildPerModuleDefaultPipeline` and friends, which works only for a pipeline that is exactly one
+   preset (not, e.g., `default<O2>,globaldce`). Worth it?
 
 ## Roadmap
 
@@ -471,20 +488,21 @@ Each session should end with everything committed, building, and its tests passi
       truncated requests and invalid option tags. (No request field is a `bool` or an enum yet;
       session 4's tests cover those.)
 
-### Session 4: modules and `Optimize` — `todo`
-- [ ] Module loading (bitcode/text), per-request context and diagnostic handler, linking
+### Session 4: modules and `Optimize` — `done`
+- [x] Module loading (bitcode/text), per-request context and diagnostic handler, linking
       (`link_only_needed`), triple/data-layout reconciliation, verification.
-- [ ] `Optimize`: textual pipelines, tuning options, `preserve`/internalize, bitcode or text output.
-- [ ] Tests: multi-module linking (including symbol conflicts), invalid bitcode, verifier failures,
+- [x] `Optimize`: textual pipelines, tuning options (minus vectorization; open question 9),
+      `preserve`/internalize, bitcode or text output.
+- [x] Tests: multi-module linking (including symbol conflicts), invalid bitcode, verifier failures,
       bad pipeline text, internalize + dead-code elimination, inlining at `O2`, text round trip;
       invalid `bool`s and enums in requests (the first such fields).
-- `resolveTarget` takes the default triple as an argument: pass the primary module's triple.
-  Decide what an absent spec triple means for a module without one (probably an error for
-  `Compile`; no `TargetMachine` for `Optimize`).
 
 ### Session 5: `Compile` — `todo`
 - [ ] Codegen to object/assembly with reloc/code models, opt levels, function/data sections, and
-      the optional integrated optimize step.
+      the optional integrated optimize step (`readOptimizeOptions` and `optimize` in
+      `src/optimize.cpp`; `readModules`, `loadModules`, and `reconcileWithTarget` in
+      `src/modules.cpp`). Without a triple in the spec or the module, `Compile` should fail with
+      `invalid_target_spec`, as `Optimize` does for a spec without a triple.
 - [ ] Turn codegen error diagnostics (e.g., bad inline asm) into error responses.
 - [ ] Tests across x86_64, aarch64, riscv64, and wasm32: object formats, symbols in assembly,
       reloc-model effects, codegen errors; a crash (fatal error) is reported as a crash by the
@@ -514,7 +532,8 @@ Each session should end with everything committed, building, and its tests passi
 - [ ] (If open question 6 stays "yes") a CI job running the Rhombus tests.
 
 ### Session 9: hardening and polish — `todo`
-- [ ] Fuzz the request decoder (libFuzzer, local only) and fix findings.
+- [ ] Fuzz the request decoder (libFuzzer, local only) and fix findings. Fuzz coop's decoding,
+      not LLVM's bitcode reader, which is known not to be robust (session 4).
 - [ ] Stress tests: large modules, many requests per process, memory staying flat across requests.
 - [ ] README usage documentation; revisit this plan's backlog.
 
@@ -634,3 +653,31 @@ Each session should end with everything committed, building, and its tests passi
     resolves to; `ListTargets` lists them anyway, and its doc says to pick targets by triple.
     DirectX (`dxil`) is experimental and not in `all`, so the DXContainer object format is
     specified but untested.
+
+- **2026-11-28 (session 4)**: Modules and `Optimize` (4), with modules specified in
+  `docs/protocol.md` and handled by `src/modules.cpp`, `src/optimize.cpp`, and
+  `src/diagnostics.cpp`; 85 end-to-end tests pass against `dev`, `test`, `release`, and
+  `hardened`. Decisions and findings:
+  - Every diagnostic, errors included, goes into the response; the context's handler respects
+    LLVM's filters, so remarks appear only when coop's command line enables them
+    (`-pass-remarks=...`). Failure messages repeat the first error diagnostic (e.g., the linker's
+    "symbol multiply defined"). New error code 13, `optimization_failure`, for a pass that reports
+    an error diagnostic (untested: no IR pass in a preset pipeline seems to report one).
+  - Without a target spec, a module's triple picks the target (as a spec without a triple would);
+    with neither a spec nor a triple, the pipeline runs without a `TargetMachine`. A spec without a
+    triple for a module without one is `invalid_target_spec`. Unknown module triples are
+    `unknown_target`.
+  - Each input module is verified before linking; the output is verified after a nonempty
+    pipeline. Modules get the identifier `module N` after parsing (the buffer itself has no name,
+    so no made-up source file name ends up in the output); parse errors are reported as
+    `module N:line:col: message`.
+  - The vectorization tuning options were dropped (open question 9): `default<O*>` and the other
+    preset pipelines overwrite them from the level. `inliner_threshold` below -1 is
+    `malformed_request`, because LLVM asserts that thresholds aren't negative (the `test` build
+    caught this; a release build would have run with a nonsensical threshold).
+  - `preserve` warns about names the module doesn't define. Textual IR is copied into a
+    null-terminated buffer for the parser; bitcode is read in place.
+  - LLVM's bitcode reader isn't robust: of 400 randomly truncated or byte-flipped copies of a 2 KB
+    module, 9 failed an assertion in the reader on the `test` build (the rest gave
+    `invalid_module` or parsed). The spec says so; this is LLVM's problem, within the "trusted
+    client" non-goal.
