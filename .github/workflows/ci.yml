@@ -34,9 +34,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install the toolchain
-        run: scripts/ci/install-toolchain.sh
-
       - name: Compute the cache key
         id: cache
         run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
@@ -50,6 +47,10 @@ jobs:
           # Scheduled runs download the entry, which surely counts as an access; other runs only
           # check that it exists (jobs that build coop download it).
           lookup-only: ${{ github.event_name != 'schedule' }}
+
+      - name: Install the toolchain
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: scripts/ci/install-toolchain.sh
 
       - name: Build the prefix
         if: steps.restore.outputs.cache-hit != 'true'
@@ -69,9 +70,10 @@ jobs:
           df -h .
           du -sh .llvm/* 2>/dev/null || true
 
-  # Builds coop against each cached LLVM prefix and runs both test suites against it (coop's own
-  # and the Rhombus library's); release and hardened builds are also checked (static linking,
-  # split debug info) and uploaded.
+  # Builds coop against each cached LLVM prefix and runs its own tests; release and hardened
+  # builds are also checked (static linking, split debug info) and packaged. A build that passes
+  # is cached (see scripts/ci/coop-cache.sh), and later runs whose changes don't touch it (e.g.,
+  # ones only to the Rhombus library) reuse it instead. Either way, the packages are uploaded.
   coop:
     name: coop (${{ matrix.config }}, ${{ matrix.os }})
     needs: llvm
@@ -90,28 +92,60 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install the toolchain
-        run: scripts/ci/install-toolchain.sh
-
       - name: Compute the cache key
-        id: cache
-        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
+        id: coop-cache
+        run: scripts/ci/coop-cache.sh --config ${{ matrix.config }}
 
-      - name: Restore the prefix
+      - name: Look up the cached build
+        id: lookup
         uses: actions/cache/restore@v6
         with:
-          key: ${{ steps.cache.outputs.key }}
-          path: ${{ steps.cache.outputs.paths }}
+          key: ${{ steps.coop-cache.outputs.key }}
+          path: ${{ steps.coop-cache.outputs.paths }}
+          lookup-only: true
+
+      # Scheduled runs build and test coop even if it's cached, so that changes to the runners
+      # (which the cache key doesn't cover) can't go unnoticed for long.
+      - name: Decide whether to build coop
+        id: plan
+        env:
+          BUILD: ${{ github.event_name == 'schedule' || steps.lookup.outputs.cache-hit != 'true' }}
+        run: echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the cached build
+        if: steps.plan.outputs.build != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.coop-cache.outputs.key }}
+          path: ${{ steps.coop-cache.outputs.paths }}
+          fail-on-cache-miss: true
+
+      - name: Install the toolchain
+        if: steps.plan.outputs.build == 'true'
+        run: scripts/ci/install-toolchain.sh
+
+      - name: Compute the LLVM prefix's cache key
+        id: llvm-cache
+        if: steps.plan.outputs.build == 'true'
+        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
+
+      - name: Restore the LLVM prefix
+        if: steps.plan.outputs.build == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.llvm-cache.outputs.key }}
+          path: ${{ steps.llvm-cache.outputs.paths }}
           fail-on-cache-miss: true
 
       - name: Build coop
         id: build
+        if: steps.plan.outputs.build == 'true'
         run: |
           cmake --preset ${{ matrix.config }}
           cmake --build --preset ${{ matrix.config }}
 
-      # The checks and the two test suites run whenever coop built, so that one failing doesn't
-      # hide what the others would find.
+      # The checks and the tests run whenever coop built, so that one failing doesn't hide what
+      # the other would find.
       - name: Check the executable
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.config != 'test' }}
         run: scripts/ci/check-executable.sh "build/${{ matrix.config }}/$EXE"
@@ -120,19 +154,20 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --test-dir build/${{ matrix.config }} --output-on-failure
 
-      - name: Install Racket and Rhombus
-        id: racket
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
-
-      - name: Run the Rhombus library's tests
-        if: ${{ !cancelled() && steps.racket.outcome == 'success' }}
-        run: scripts/ci/test-rhombus.sh "build/${{ matrix.config }}/$EXE"
-
+      # With a cached build, this only finds the cached archives.
       - name: Package the executable
         id: package
         if: matrix.config != 'test'
-        run: scripts/ci/package.sh "build/${{ matrix.config }}/$EXE" dist
+        env:
+          CACHED: ${{ steps.plan.outputs.build != 'true' && 'yes' || '' }}
+        run: scripts/ci/package.sh ${CACHED:+--existing} "build/${{ matrix.config }}/$EXE" dist
+
+      - name: Save the build
+        if: steps.build.outcome == 'success' && steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          key: ${{ steps.coop-cache.outputs.key }}
+          path: ${{ steps.coop-cache.outputs.paths }}
 
       # Unzipped, so each archive is an artifact of its own, named after it.
       - name: Upload the executable
@@ -150,3 +185,38 @@ jobs:
           path: ${{ steps.package.outputs.debug-archive }}
           archive: false
           if-no-files-found: error
+
+  # Runs the Rhombus library's tests against each of the coop jobs' builds, from the cache.
+  rhombus:
+    name: Rhombus (${{ matrix.config }}, ${{ matrix.os }})
+    needs: coop
+    # As for the coop jobs: a missing build fails the restore step.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        config: [test, release, hardened]
+    env:
+      EXE: ${{ matrix.config == 'hardened' && 'coop-hardened' || 'coop' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compute coop's cache key
+        id: cache
+        run: scripts/ci/coop-cache.sh --config ${{ matrix.config }}
+
+      - name: Restore coop's build
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          path: ${{ steps.cache.outputs.paths }}
+          fail-on-cache-miss: true
+
+      - name: Install Racket and Rhombus
+        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
+
+      - name: Run the tests
+        run: scripts/ci/test-rhombus.sh "build/${{ matrix.config }}/$EXE"

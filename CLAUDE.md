@@ -37,7 +37,9 @@ measurements) and commit it with the work.
 - `.github/workflows/ci.yml` stays thin; its steps live in `scripts/ci/` (and `build-llvm.sh`) so
   they also run outside of GitHub Actions, e.g., in an `ubuntu:24.04` container to rehearse a
   Linux job. LLVM prefixes are cached under keys from `scripts/ci/llvm-cache.sh`; changing any
-  file it hashes rebuilds all nine prefixes in CI (30–90 minutes each).
+  file it hashes rebuilds all nine prefixes in CI (30–90 minutes each). Passing coop builds are
+  cached too (`scripts/ci/coop-cache.sh`), so changes that touch only the Rhombus library don't
+  rebuild coop; the `rhombus` jobs test the library against those cached builds.
 - Check workflows with `actionlint` and scripts with `shellcheck` before committing.
 - Nobody but the user can push, so CI results come back from them; make each round trip count.
 

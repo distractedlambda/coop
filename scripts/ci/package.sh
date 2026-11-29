@@ -1,21 +1,27 @@
 #!/usr/bin/env bash
 # Packages a coop executable of the release or hardened preset into two archives in <out-dir>:
 #
-#   <name>-<arch>-<os>.tar.xz         <name>-<arch>-<os>/{<name>,LICENSE}
-#   <name>-<arch>-<os>-debug.tar.xz   <name>-<arch>-<os>/<name>.debug (Linux) or <name>.dSYM (macOS)
+#   <name>-<arch>-<os>.tar.xz         <name>
+#   <name>-<arch>-<os>-debug.tar.xz   <name>.debug (Linux) or <name>.dSYM (macOS)
 #
 # where <name> is the executable's file name (coop or coop-hardened), <arch> is x86_64 or aarch64,
 # and <os> is linux or macos. Extracting both into the same directory puts the debug info where
 # debuggers look for it. Run check-executable.sh first.
 #
-# On GitHub Actions, it sets the step outputs `archive` and `debug-archive` to their paths.
+# On GitHub Actions, it sets the step outputs `archive` and `debug-archive` to their paths. With
+# --existing, it only does that, for archives it made earlier (e.g., restored from a cache).
 #
-# Usage: package.sh <exe> <out-dir>
+# Usage: package.sh [--existing] <exe> <out-dir>
 set -euo pipefail
 
-exe=${1:?usage: package.sh <exe> <out-dir>}
-out_dir=${2:?usage: package.sh <exe> <out-dir>}
-repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+usage="usage: package.sh [--existing] <exe> <out-dir>"
+existing=false
+if [[ "${1:-}" == --existing ]]; then
+  existing=true
+  shift
+fi
+exe=${1:?$usage}
+out_dir=${2:?$usage}
 
 name=$(basename "$exe")
 case "$(uname -s)" in
@@ -29,18 +35,12 @@ base=$name-$arch-$os
 
 mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)
-staging=$(mktemp -d)
-trap 'rm -rf "$staging"' EXIT
-
-mkdir "$staging/$base" "$staging/$base-debug"
-cp "$exe" "$repo/LICENSE" "$staging/$base/"
-mkdir "$staging/$base-debug/$base"
-cp -R "$debug" "$staging/$base-debug/$base/"
-
-# GNU tar runs xz, which takes XZ_OPT; macOS's tar compresses by itself, on one thread.
-export XZ_OPT=-T0
-tar -C "$staging" -cJf "$out_dir/$base.tar.xz" "$base"
-tar -C "$staging/$base-debug" -cJf "$out_dir/$base-debug.tar.xz" "$base"
+if [[ "$existing" == false ]]; then
+  # GNU tar runs xz, which takes XZ_OPT; macOS's tar compresses by itself, on one thread.
+  export XZ_OPT=-T0
+  tar -C "$(dirname "$exe")" -cJf "$out_dir/$base.tar.xz" "$name"
+  tar -C "$(dirname "$debug")" -cJf "$out_dir/$base-debug.tar.xz" "$(basename "$debug")"
+fi
 ls -l "$out_dir/$base.tar.xz" "$out_dir/$base-debug.tar.xz"
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then

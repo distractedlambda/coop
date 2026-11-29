@@ -334,7 +334,8 @@ Notes:
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
   instructions in assembly output, for several targets (x86_64, aarch64, riscv64, wasm32, at least).
 - `ctest` runs the Python suite; CI runs it and the Rhombus suite against the `test`, `release`,
-  and `hardened` builds on every platform.
+  and `hardened` builds on every platform (the Rhombus suite in jobs of its own, against cached
+  builds).
 - The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 124 checks) that
   runs against the `coop` that `COOP` names: `COOP=build/test/coop raco test
   rhombus/coop/coop/tests`, or `scripts/ci/test-rhombus.sh build/test/coop`, which also installs
@@ -352,43 +353,62 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   apt.llvm.org in the major version `CI_CLANG_MAJOR` (23, in `scripts/versions.sh`), with
   compiler-rt's UBSan runtime, put first on `PATH`; on macOS, Xcode's clang and `ld` plus Ninja (or
   Homebrew `llvm@23` with `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
-- Jobs: `llvm`, one per (platform, config) for `test`, `release`, and `hardened` (9 jobs), each of
-  which looks up its prefix in the cache and only builds and saves it on a miss; then (session 7)
-  `coop`, one per (platform, config), which waits for all the `llvm` jobs but runs unless the run
-  was cancelled (a missing prefix fails its restore step), restores its prefix, builds with the
-  config's preset, and runs both test suites against it: the Python one with `ctest`, and the
-  Rhombus library's with `test-rhombus.sh`, after `install-racket.sh` installs the official
-  Rhombus 1.1 release's "Rhombus + Racket minimal" distribution (Racket 9.3, prebuilt
-  `rhombus-lib`, no docs; on macOS, copied out of the `.dmg` with `hdiutil` and `ditto`; pinned
-  with SHA-256s in `install-racket.sh`, not `versions.sh`, whose hash is in every LLVM cache key).
-  The checks and both suites run whenever the build succeeded, so one failure doesn't hide the
-  others' results; packaging needs them all to pass. Nothing builds the Rhombus docs, which
-  would need the full distribution. For `release` and `hardened` it also
-  runs `scripts/ci/check-executable.sh` (Linux: no `PT_INTERP` or `PT_DYNAMIC`, a
-  `.gnu_debuglink`, and coop's own DWARF in `<exe>.debug`; macOS: only `/usr/lib` and
-  `/System/Library` libraries, a valid code signature after `strip`, and a `<exe>.dSYM` with the
-  executable's UUID and coop's own DWARF) and `scripts/ci/package.sh`, which makes
-  `<exe>-<arch>-<os>.tar.xz` (the executable and `LICENSE`) and `<exe>-<arch>-<os>-debug.tar.xz`
-  (`<exe>.debug` or `<exe>.dSYM`, in the same directory name, so extracting both puts the debug
-  info where debuggers look), with `<arch>` `x86_64` or `aarch64` (also on macOS) and `<os>`
-  `linux` or `macos`. Each archive is uploaded unzipped (`actions/upload-artifact@v7` with
-  `archive: false`), so it is an artifact of its own, named after the file; 12 per run.
-- Caching (`scripts/ci/llvm-cache.sh`, which the `llvm` and `coop` jobs both call so they agree on
-  keys and paths): `actions/cache/restore` + `actions/cache/save`, split so that a built prefix is
+- Jobs, each one per (platform, config), so 9 of each:
+  - `llvm` looks up its prefix in the cache and only installs the toolchain, builds the prefix,
+    and saves it on a miss.
+  - `coop` waits for all the `llvm` jobs but runs unless the run was cancelled. It looks up its
+    build in a second cache (`scripts/ci/coop-cache.sh`, session 7 follow-up), keyed on the LLVM
+    prefix's key plus everything that goes into coop or decides whether it passes: `src/`, the
+    CMake files, `tests/`, the scripts that check and package it, and the workflow, but not the
+    Rhombus library. On a miss (and in every scheduled run, so that changes to the runners don't
+    go unnoticed for long) it restores the prefix, builds with the config's preset, runs the
+    Python suite with `ctest`, and, for `release` and `hardened`, runs
+    `scripts/ci/check-executable.sh` (Linux: no `PT_INTERP` or `PT_DYNAMIC`, a
+    `.gnu_debuglink`, and coop's own DWARF in `<exe>.debug`; macOS: only `/usr/lib` and
+    `/System/Library` libraries, a valid code signature after `strip`, and a `<exe>.dSYM` with
+    the executable's UUID and coop's own DWARF) and `scripts/ci/package.sh`. The checks and the
+    tests run whenever the build succeeded, so one failure doesn't hide the other's results;
+    packaging and saving the build to the cache need them all to pass. On a hit it restores the
+    cached build instead. Either way it uploads the packages.
+  - `rhombus` (session 7 follow-up) restores the `coop` job's build from the cache and runs the
+    Rhombus library's tests against it with `test-rhombus.sh`, after `install-racket.sh` installs
+    the official Rhombus 1.1 release's "Rhombus + Racket minimal" distribution (Racket 9.3,
+    prebuilt `rhombus-lib`, no docs; on macOS, copied out of the `.dmg` with `hdiutil` and
+    `ditto`; pinned with SHA-256s in `install-racket.sh`, not `versions.sh`, whose hash is in
+    every LLVM cache key). If a `coop` job failed, there is no build to restore, so its `rhombus`
+    job fails too. Nothing builds the Rhombus docs, which would need the full distribution.
+  So a change to the Rhombus library alone runs only quick `llvm` and `coop` jobs (lookups, a
+  cache restore, uploads) before the `rhombus` jobs.
+- Packages (`package.sh`): `<exe>-<arch>-<os>.tar.xz` (just the executable) and
+  `<exe>-<arch>-<os>-debug.tar.xz` (just `<exe>.debug` or `<exe>.dSYM`, so extracting both into
+  one directory puts the debug info where debuggers look), with `<arch>` `x86_64` or `aarch64`
+  (also on macOS) and `<os>` `linux` or `macos`. Each archive is uploaded unzipped
+  (`actions/upload-artifact@v7` with `archive: false`), so it is an artifact of its own, named
+  after the file; 12 per run.
+- Caching of LLVM prefixes (`scripts/ci/llvm-cache.sh`, which the `llvm` and `coop` jobs both call
+  so they agree on keys and paths): `actions/cache/restore` + `actions/cache/save`, split so that a built prefix is
   saved even if later steps fail. The key is `llvm-<epoch>-<config>-<os>-<arch>-<toolchain>-<hash>`,
   where the hash covers `build-llvm.sh`, `make-musl-sysroot.sh`, `versions.sh`, and the musl
   toolchain file and UBSan ignore list; the toolchain is clang's major version on Linux (patch
-  releases read each other's bitcode, and apt.llvm.org replaces them) and Apple's full clang build
-  number on macOS. Musl prefixes are cached together with the sysroot they were built against,
+  releases read each other's bitcode, and apt.llvm.org replaces them), taken from
+  `CI_CLANG_MAJOR` rather than from the installed clang so that jobs can compute keys without
+  installing it, and Apple's full clang build number on macOS. Musl prefixes are cached together with the sysroot they were built against,
   whose Alpine packages aren't pinned. The `llvm` jobs only check that an entry exists
   (`lookup-only`), except in the weekly run, which downloads every entry so none goes 7 days without
   an access (GitHub's eviction rule). Compressed sizes (aarch64 Linux): `test` 254 MB, `release`
   317 MB, `hardened` 557 MB, the sysroot 63 MB, so the nine entries need about 3.5 GB of the 10 GB
   per-repository budget, leaving room for stale entries after a key change. If eviction or size
   still bites, switch to storing prefixes as release assets or OCI artifacts on GHCR.
+- Caching of coop builds (`scripts/ci/coop-cache.sh`): the key is
+  `coop-<epoch>-<the LLVM key without its prefix>-<hash>`, and an entry holds the executable plus,
+  for `release` and `hardened`, the two archives (so a run that reuses a build can still upload
+  them). Estimated per platform from local sizes: `test` ~150 MB (unstripped, zstd), `release`
+  ~110 MB, `hardened` ~130 MB, so ~1.2 GB per change to coop across the three platforms. Stale
+  entries are never accessed again, and a job that saves a new entry has restored its LLVM prefix
+  first, so GitHub's least-recently-used eviction should drop stale coop builds before prefixes.
 - Session 8's `rhombus` job (x86_64 Linux only, against a `dev` build with apt.llvm.org's
-  `libLLVM`) gave way in session 7 to running the Rhombus tests in every `coop` job, so CI no
-  longer builds the `dev` preset.
+  `libLLVM`) gave way in session 7 to running the Rhombus tests in every `coop` job, and then to
+  today's nine `rhombus` jobs against cached builds; CI no longer builds the `dev` preset.
 - Concurrency: one run per ref; a newer run cancels an older one only for pull requests, since
   cancelling a run on `main` would throw away LLVM builds about to be cached.
 - Workflows are checked locally with `actionlint`, and shell scripts with `shellcheck`
@@ -491,9 +511,15 @@ Defaults in bold are what sessions do until the user says otherwise.
 4. Is the GitHub repo public? Free `ubuntu-24.04-arm` runners and the larger free Linux runner
    sizes are for public repos. **Assume public.**
 5. Should CI also publish releases (e.g., attach artifacts to tags)? **Not yet**; artifacts only.
-   Before publishing binaries, add third-party notices to the archives: they hold only coop's
-   `LICENSE`, but the static executables also contain mimalloc and musl (MIT, whose notices must
-   accompany copies) besides LLVM (whose license exception waives that for binaries).
+   Proposed (2026-11-29, not yet agreed): pushing a `v*` tag runs the workflow, and a final
+   `release` job (the only one with `contents: write`) that needs all the others downloads the 12
+   archives and creates a draft GitHub release with them and a `SHA256SUMS` file (`gh release
+   create --draft`), for the user to publish by hand. The archives hold only the executable or its
+   debug info (the user's call: not even coop's `LICENSE`). Before publishing, the static
+   executables need the notices of mimalloc and musl (MIT, whose notices must accompany copies;
+   LLVM's license exception waives that for binaries, and libstdc++ and libgcc's runtime
+   exception has no such condition): proposed, embed them in the executable and print them with
+   a `--licenses` option, so a bare executable complies.
 6. ~~Should CI run the Rhombus library's tests?~~ (resolved 2026-11-29: yes, against all nine
    builds, in the `coop` jobs, with an official Rhombus release rather than nightly snapshots, at
    the user's request.)
@@ -514,6 +540,20 @@ Defaults in bold are what sessions do until the user says otherwise.
    would pass anyway. LLVM has no data-level pass registry besides the text grammar, so a
    structured alternative would be a preset (kind, level, tuning options) built through the C++
    API, plus text pipelines at extension points (as `opt -passes-ep-*` does) or after it.
+10. Should the Rhombus library vendor `coop`? **Not yet** (it finds `coop` through `COOP` or
+    `PATH`). Proposed (2026-11-29): platform-specific packages, the mechanism the package system
+    documents for native binaries. `coop-lib` depends on `coop-x86_64-linux`,
+    `coop-aarch64-linux`, and `coop-aarch64-macosx` with `#:platform` (matched against
+    `(system-type 'platform)`), so `raco pkg` installs only the matching one; each holds the
+    `release` executable in a shared collection directory, where `coop.Process` looks after `COOP`
+    and before `PATH`. `coop-hardened` gets its own three packages, behind an optional
+    `coop-hardened` package that depends on them the same way, so the default install isn't 3×
+    larger; `~hardened` without it fails with a message saying to install it (or set
+    `COOP_HARDENED`). The executables (118 and 148 MB) are too large for git (GitHub refuses files
+    over 100 MB), so the packages are zip archives that the release job builds and attaches to
+    the GitHub release, each with a `.CHECKSUM` file, and the catalog points at their
+    `releases/latest/download/...` URLs. `raco pkg` keeps Unix permissions when it unpacks zip
+    and tgz archives (checked in its source), so the executables stay executable.
 
 ## Roadmap
 
@@ -591,7 +631,7 @@ Each session should end with everything committed, building, and its tests passi
       the x86_64 runner, and the macOS jobs (Apple clang building LLVM 23 with ThinLTO and UBSan
       has never run).
 
-### Session 7: CI, part 2 (coop builds, tests, artifacts) — `waiting for the user's push`
+### Session 7: CI, part 2 (coop builds, tests, artifacts) — `done`
 - [x] `coop` jobs: `release` and `hardened` links (ThinLTO; fully static musl + mimalloc on
       Linux) and split debug info per platform, checked by `scripts/ci/check-executable.sh`
       (Linux: fully static; macOS: only system libraries, valid signature, matching dSYM).
@@ -602,10 +642,13 @@ Each session should end with everything committed, building, and its tests passi
 - [x] Fix the two tests that would fail on macOS (see the session log).
 - [x] Run the Rhombus library's tests in every `coop` job too, in place of session 8's `rhombus`
       job (the user's request), with `install-racket.sh` extended to macOS.
-- [ ] User pushes and reports; iterate until all nine `coop` jobs pass.
+- [x] User pushes and reports; iterate until all nine `coop` jobs pass.
       First to look at: the macOS split debug info (`dsymutil` with ThinLTO's kept objects, and
       `strip` keeping the ad-hoc signature), never run before; the x86_64 musl sysroot with coop;
       and both test suites on x86_64 and macOS hosts, where they have never run.
+- [x] Follow-up: cache coop builds and run the Rhombus tests in jobs of their own against them, so
+      that changes to the library alone don't rebuild coop; drop `LICENSE` from the archives.
+      (Waiting for the user's push.)
 
 ### Session 8: Rhombus library — `done`
 - [x] Packages, wire codec, `Process` class with lifecycle, locking, stderr draining, crash
@@ -913,3 +956,23 @@ Each session should end with everything committed, building, and its tests passi
     `abort_on_error` to 1 on Apple platforms, so its `Die()` aborts instead of exiting with
     `exitcode`. `__ubsan_default_options` now sets `abort_on_error=0` (status 4 is what the Rhombus
     docs promise too); `UBSAN_OPTIONS=abort_on_error=1` reproduces the failure on Linux.
+  Second GitHub run (`5de5779`): all 18 jobs passed, so session 7 is done.
+- **2026-11-29 (session 7, follow-up)**: At the user's request, the archives hold only the
+  executable or its debug info, without coop's `LICENSE` or a directory around them, and CI no
+  longer rebuilds coop for changes that don't touch it: a passing build is cached
+  (`scripts/ci/coop-cache.sh`) and reused, and the Rhombus tests moved into nine `rhombus` jobs
+  that restore it (see [CI](#ci)). Decisions:
+  - The handoff from `coop` to `rhombus` jobs is the cache, not artifacts, so a failure in coop's
+    own tests (which keeps the build out of the cache) now also fails the matching `rhombus` job,
+    rather than letting it run.
+  - LLVM cache keys take the Linux toolchain from `CI_CLANG_MAJOR` instead of asking the installed
+    clang (the keys are unchanged), so the `llvm` jobs install the toolchain only on a miss, and
+    the `coop` jobs only when they build.
+  - Scheduled runs rebuild and retest coop even when it's cached, since the key doesn't cover the
+    runner image (e.g., its Python); they don't overwrite the cache entry.
+  - `package.sh --existing` reports the archives of a restored build to the upload steps.
+  - Proposals for releases and for vendoring `coop` in the Rhombus packages are open questions 5
+    and 10.
+  Rehearsed here: `package.sh` (both modes) on the local `release` build, `coop-cache.sh` for all
+  three configs (the LLVM keys are the same as before), `actionlint`, and `shellcheck`; the
+  workflow itself needs a push.
