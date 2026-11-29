@@ -577,3 +577,29 @@ Each session should end with everything committed, building, and its tests passi
 
   `release` is still ~12% slower than Fedora's `libLLVM` on the large benchmark, for reasons not
   yet investigated (Fedora's build flags differ; see the backlog).
+- **2026-11-28 (session 2)**: Protocol foundation, as described above: `docs/protocol.md` is the
+  spec; `coop` serves `Info` with stdout protection, a fatal-error handler (exit status 3 for
+  fatal usage errors), `__ubsan_default_options` (status 4 for UBSan reports), and SIGPIPE
+  ignored (status 2 when the client goes away); 26 end-to-end tests pass against `dev`, `test`,
+  `release`, and `hardened`. Decisions: protocol version 1 stays until the first release (kinds
+  2–5 are reserved, not yet implemented); error codes are 1-based (0 is never valid) with 255 for
+  internal errors; frame buffers grow as bytes arrive and buffers over 16 MiB are freed after each
+  request; the skeleton survives as `-coop-bench` until session 5.
+- **2026-11-28 (session 2, follow-up)**: Because session 1's experiments left doubt about which
+  script version made the local prefixes (`test` predated `LLVM_INCLUDE_TOOLS=OFF`; `release` and
+  `hardened` predated the ThinLTO/`-O2` commit), rebuilt the musl sysroot and all three prefixes
+  from scratch with the current scripts (sources re-extracted, ccache off) and deleted the
+  experiment leftovers. Measurements (8 cores, aarch64; machine not idle, load 3–6):
+
+  | | LLVM build | prefix (raw) | `coop` link (time / peak RSS) | stripped |
+  |---|---|---|---|---|
+  | `test` | 9.6 min | 1.4 GB | | |
+  | `release` | 5.6 min | 0.76 GB | 1:41 / 3.8 GB | 118 MB |
+  | `hardened` | 8.0 min | 1.3 GB | 2:23 / 5.1 GB | 147 MB |
+
+  Benchmark (3 runs of the `ScalarEvolution.bc` workload, hyperfine): `release` 11.2 s,
+  `hardened` 30.5 s, `dev` 10.1 s; the absolute times are inflated by the load, but the ratios to
+  `dev` (1.10× and 3.01×) match session 1's (1.12× and 3.06×), so the old prefixes were
+  equivalent. (ccache wraps `clang` on this machine, but in session 1 only 6% of compiler calls
+  were cacheable, so its timings stand.)
+
