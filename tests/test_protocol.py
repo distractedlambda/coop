@@ -125,7 +125,7 @@ class ErrorResponseTest(CoopTestCase):
         self.assertError(b"", ErrorCode.MALFORMED_REQUEST, "empty")
 
     def test_unknown_kinds(self):
-        for kind in (0, 2, 3, 4, 5, 6, 99, 255):
+        for kind in (0, 4, 5, 6, 99, 255):
             with self.subTest(kind=kind):
                 self.assertError(bytes([kind]), ErrorCode.UNKNOWN_REQUEST_KIND,
                                  rf"\b{kind}\b")
@@ -144,10 +144,12 @@ class ErrorResponseTest(CoopTestCase):
             body = bytes(rng.randrange(256) for _ in range(rng.randrange(1, 64)))
             if body == INFO:
                 continue
-            with self.assertRaises(CoopError) as cm:
-                self.coop.request(body, None)
-            self.assertIn(cm.exception.code,
-                          (ErrorCode.MALFORMED_REQUEST, ErrorCode.UNKNOWN_REQUEST_KIND))
+            try:
+                self.coop.request(body, _skip_rest)
+            except CoopError as e:
+                # The target queries can get as far as resolving a target spec.
+                self.assertIn(e.code, (ErrorCode.MALFORMED_REQUEST, ErrorCode.UNKNOWN_REQUEST_KIND,
+                                       ErrorCode.UNKNOWN_TARGET, ErrorCode.INVALID_TARGET_SPEC))
         self.coop.info()
 
 

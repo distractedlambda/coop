@@ -71,6 +71,12 @@ Error handleRequest(StringRef Body, wire::Writer &Result, std::vector<Diagnostic
   case static_cast<uint8_t>(RequestKind::Info):
     H = handleInfo;
     break;
+  case static_cast<uint8_t>(RequestKind::ListTargets):
+    H = handleListTargets;
+    break;
+  case static_cast<uint8_t>(RequestKind::DescribeTarget):
+    H = handleDescribeTarget;
+    break;
   default:
     return requestError(ErrorCode::UnknownRequestKind, formatv("unknown request kind {0}", Kind));
   }

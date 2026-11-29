@@ -121,9 +121,11 @@ endif()
 add_executable(coop
   src/bench.cpp
   src/handlers/info.cpp
+  src/handlers/targets.cpp
   src/main.cpp
   src/protocol.cpp
   src/server.cpp
+  src/target.cpp
   src/wire.cpp)
 # The hardened release build is `coop-hardened`, so it can ship next to the plain one.
 set(COOP_OUTPUT_NAME "coop" CACHE STRING "File name of the coop executable")

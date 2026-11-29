@@ -104,10 +104,13 @@ rhombus/coop/                       umbrella package: Rhombus tests and Scribble
   convenience for tests and debugging.
 - **Linking**: modules 2..n are linked into module 1 with `llvm::Linker::linkModules`, in order. A
   per-request flag selects `Linker::LinkOnlyNeeded` (treat the secondary modules like libraries).
-- **Target resolution** (shared by the target, optimize, and compile requests): a *target spec*
-  of triple, CPU, and feature string. The triple defaults to the primary module's triple (or the
-  host's for `DescribeTarget`); CPU `"native"` means the host CPU (and host features). From the
-  spec, build a `TargetMachine`. If the module has no data layout, set the target's; if it has a
+- **Target resolution** (shared by the target, optimize, and compile requests; `src/target.cpp`
+  since session 3, specified under "Target specs" in `docs/protocol.md`): a *target spec* of
+  triple, CPU, and feature string. The triple defaults to the primary module's triple (or the
+  default target triple for `DescribeTarget`); CPU `"native"` means the host CPU and host
+  features, for the host's architecture only. CPUs and features are checked against the target's
+  tables before LLVM sees them (LLVM would only print a warning and ignore them). From the spec,
+  build a `TargetMachine`. If the module has no data layout, set the target's; if it has a
   different one, that's an error. If the spec's triple differs from the module's non-empty triple,
   that's an error too (draft; may become an override).
 - The verifier runs on the linked input before any pass and on the output (cheap relative to
@@ -115,7 +118,7 @@ rhombus/coop/                       umbrella package: Rhombus tests and Scribble
 
 ### Source structure (draft)
 
-Sessions 3–5 add the files not yet written.
+Sessions 4–5 add the files not yet written.
 
 - `wire.{h,cpp}`: frame I/O and a bounds-checked reader/writer for the primitive encodings. The
   reader's failures are sticky (reads after one return zeros), so a handler decodes a whole
@@ -126,7 +129,7 @@ Sessions 3–5 add the files not yet written.
 - `server.{h,cpp}`: the request loop, dispatch by kind, response assembly, and the hidden
   `-coop-test-hook` that misbehaves on purpose for the tests.
 - `modules.{h,cpp}`: loading, linking, verification, triple/data-layout reconciliation.
-- `target.{h,cpp}`: target-spec resolution and `TargetMachine` construction.
+- `target.{h,cpp}`: target-spec decoding and resolution, `TargetMachine` construction (session 3).
 - `diagnostics.{h,cpp}`: context diagnostic handler; error type carrying a code and diagnostics.
 - `handlers/{info,targets,optimize,compile}.cpp`: one file per request kind.
 - `main.cpp`: process setup (stdout protection, SIGPIPE, fatal-error handler, target
@@ -141,7 +144,7 @@ Sessions 3–5 add the files not yet written.
 **[`docs/protocol.md`](docs/protocol.md) is the authoritative spec** (since session 2) for the
 transport, exit statuses, encoding, framing, responses, diagnostics, error codes, versioning, and
 every implemented request kind. The encoding and message sections below are the original draft,
-kept for history; the request kinds not yet in the spec (2–5) are still drafts here, and each
+kept for history; the request kinds not yet in the spec (4 and 5) are still drafts here, and each
 session that implements one moves it into the spec.
 
 ### Encoding (superseded by `docs/protocol.md`)
@@ -169,7 +172,7 @@ Error codes (draft): malformed request, unknown request kind, invalid module (pa
 link failure, verification failure, unknown/unsupported target, invalid target spec (CPU/features),
 data-layout/triple mismatch, invalid pass pipeline, codegen failure.
 
-### Request kinds (draft for kinds 2–5)
+### Request kinds (draft for kinds 4 and 5; 1–3 are superseded by `docs/protocol.md`)
 
 Common structures:
 
@@ -458,21 +461,26 @@ Each session should end with everything committed, building, and its tests passi
 - [x] Tests: `Info`; EOF handling; unknown kind; truncated/oversized/garbage bodies; many requests
       in one process. (Truncated *fields* need a kind with fields; session 3's tests add them.)
 
-### Session 3: target queries — `todo`
-- [ ] Move `ListTargets` and `DescribeTarget` (and `target_spec`) from the draft into
+### Session 3: target queries — `done`
+- [x] Move `ListTargets` and `DescribeTarget` (and `target_spec`) from the draft into
       `docs/protocol.md`; add their kinds to `RequestKind` and to `tests/coop_client.py`.
-- [ ] Target-spec resolution (triple normalization, default/`native` CPU, feature strings,
+- [x] Target-spec resolution (triple normalization, default/`native` CPU, feature strings,
       `TargetMachine` creation, useful errors) as a shared helper.
-- [ ] `ListTargets` and `DescribeTarget`.
-- [ ] Tests: data layouts for several triples, CPU/feature lists, `native`, unknown triple/CPU;
-      truncated requests and invalid `bool`s/option tags/enums (the first kinds with fields).
+- [x] `ListTargets` and `DescribeTarget`.
+- [x] Tests: data layouts for several triples, CPU/feature lists, `native`, unknown triple/CPU;
+      truncated requests and invalid option tags. (No request field is a `bool` or an enum yet;
+      session 4's tests cover those.)
 
 ### Session 4: modules and `Optimize` — `todo`
 - [ ] Module loading (bitcode/text), per-request context and diagnostic handler, linking
       (`link_only_needed`), triple/data-layout reconciliation, verification.
 - [ ] `Optimize`: textual pipelines, tuning options, `preserve`/internalize, bitcode or text output.
 - [ ] Tests: multi-module linking (including symbol conflicts), invalid bitcode, verifier failures,
-      bad pipeline text, internalize + dead-code elimination, inlining at `O2`, text round trip.
+      bad pipeline text, internalize + dead-code elimination, inlining at `O2`, text round trip;
+      invalid `bool`s and enums in requests (the first such fields).
+- `resolveTarget` takes the default triple as an argument: pass the primary module's triple.
+  Decide what an absent spec triple means for a module without one (probably an error for
+  `Compile`; no `TargetMachine` for `Optimize`).
 
 ### Session 5: `Compile` — `todo`
 - [ ] Codegen to object/assembly with reloc/code models, opt levels, function/data sections, and
@@ -603,3 +611,26 @@ Each session should end with everything committed, building, and its tests passi
   equivalent. (ccache wraps `clang` on this machine, but in session 1 only 6% of compiler calls
   were cacheable, so its timings stand.)
 
+- **2026-11-28 (session 3)**: Target queries: `ListTargets` (2) and `DescribeTarget` (3), with
+  target specs specified in `docs/protocol.md` and resolved by `src/target.cpp`; 43 end-to-end
+  tests pass against `dev`, `test`, `release`, and `hardened`, including a `DescribeTarget` (so a
+  `TargetMachine`) for 42 architectures under UBSan and assertions. Decisions and findings:
+  - `DescribeTarget` returns the normalized triple, target name, object format (coop's own enum),
+    data layout, pointer size, endianness, the CPU the target settled on, the enabled features,
+    and the target's CPU names and features (LLVM's tables give CPUs no descriptions, so `cpus`
+    is names only). It fails with `unsupported` for a target without a code generator.
+  - CPUs and features are validated against the target's `MCSubtargetInfo` tables before LLVM
+    sees them, since LLVM only prints a warning and ignores unknown ones (and `help`/`+help`
+    print help). Features must carry `+`/`-` (LLVM asserts otherwise); empty items are ignored,
+    as LLVM does. `isCPUStringValid` is virtual, so AArch64's aliases work (`apple-m1` resolves
+    to `apple-a14`, and `cpu` reports the latter).
+  - `native` requires the triple's architecture to equal the process's: this VM's host CPU is
+    `generic`, which nearly every target accepts, and host feature names like `aes` also exist on
+    x86, so without the check `native` silently "worked" for x86_64 here. The host's features
+    are filtered to the ones the target knows and come before the spec's.
+  - An empty CPU isn't the same as `generic` on AArch64 (empty adds `+v8a`), and `native` with a
+    `generic` host CPU passes `generic`; the spec says so rather than papering over it.
+  - LLVM's registry has alias targets (`arm64`, `arm64_32`, `amdgcn`, `bpf`) that no triple
+    resolves to; `ListTargets` lists them anyway, and its doc says to pick targets by triple.
+    DirectX (`dxil`) is experimental and not in `all`, so the DXContainer object format is
+    specified but untested.

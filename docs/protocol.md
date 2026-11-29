@@ -101,8 +101,9 @@ too. A diagnostic of severity `error` normally comes with an error response.
 | 12 | `unsupported` | the target can't do what was asked (e.g., NVPTX can't emit object files) |
 | 255 | `internal_error` | a bug in `coop` |
 
-Codes 4–12 belong to request kinds that don't exist yet; their exact use will be settled as those
-kinds are implemented. The message is for humans, and its wording isn't part of the protocol.
+Codes 4–6 and 9–11 belong to request kinds that don't exist yet; their exact use will be settled
+as those kinds are implemented. The message is for humans, and its wording isn't part of the
+protocol.
 
 ## Versioning
 
@@ -115,6 +116,39 @@ freely.
 So that this check always works, `Info` is frozen: its request will always be the single byte
 `1`, and its response will always begin with `u8 status`, `list<diagnostic>`, and
 `u32 protocol_version`.
+
+## Common structures
+
+### Target specs
+
+Requests that need a target name it with a *target spec*:
+
+```
+target_spec = option<string> triple    -- absent: the request kind's default
+              string         cpu       -- "": the target's default; "native": the host's
+              string         features  -- e.g., "+avx2,-fma"
+```
+
+`coop` resolves a target spec as follows; each step's failure is an error response.
+
+1. The triple, if present, is normalized the way LLVM normalizes triples (e.g., `x86_64-linux-gnu`
+   becomes `x86_64-unknown-linux-gnu`) and picks the registered target that LLVM's target registry
+   matches to it. If there is none, the error is `unknown_target`.
+2. A nonempty `cpu` other than `native` must be one of the target's CPU names (as
+   `DescribeTarget` lists them) or an alias the target accepts for one (e.g., AArch64 takes
+   `apple-m1` for `apple-a14`), or the error is `invalid_target_spec`. An empty `cpu` leaves the
+   choice to the target, which can mean more than the target's `generic` CPU (e.g., AArch64
+   enables Armv8.0-A features for an empty CPU, but not for `generic`).
+3. `native` means the host's CPU (`Info`'s `host_cpu`) together with the host's features
+   (`Info`'s `host_features`, minus any the target doesn't know), which come before the spec's
+   own `features`. It is `invalid_target_spec` unless the triple's architecture is exactly the
+   architecture `coop` runs on (e.g., `native` doesn't work for `i386` on an `x86_64` host) and
+   the host's CPU is one of the target's CPUs.
+4. `features` is a comma-separated list of items (empty items are ignored), each `+` or `-`
+   followed by the name of one of the target's features (as `DescribeTarget` lists them);
+   anything else is `invalid_target_spec`. Later items override earlier ones, and enabling or
+   disabling a feature also enables or disables the features it implies or that imply it, as
+   LLVM's subtarget logic decides.
 
 ## Request kinds
 
@@ -138,8 +172,55 @@ result  = u32          protocol_version       -- 1
 reports a `-musl` process triple but a `-gnu` default target triple. `host_features` can be empty
 on hosts where LLVM can't detect features.
 
+### 2: `ListTargets`
+
+Lists the targets this `coop` has, sorted by name.
+
+```
+request = (no fields)
+result  = list<target>
+target  = string name               -- LLVM's name for the target, e.g., "x86-64", "aarch64"
+          string description        -- e.g., "64-bit X86: EM64T and AMD64"
+          bool   has_target_machine -- whether the target can generate code (all of LLVM's can)
+```
+
+A target's name is not a triple, nor necessarily an architecture name (`x86-64` versus
+`x86_64`); a client picks targets with triples.
+
+### 3: `DescribeTarget`
+
+Describes a target as a target spec picks it.
+
+```
+request = target_spec                   -- the triple defaults to Info's default_target_triple
+result  = string       triple           -- the normalized triple
+          string       target_name      -- as ListTargets names it
+          u8           object_format    -- see below
+          string       data_layout      -- the target's data layout string for the triple
+          u32          pointer_size     -- in bits, for address space 0
+          bool         little_endian
+          string       cpu              -- the CPU the target settled on (see below)
+          list<string> enabled_features -- the names of the features that are on, sorted
+          list<string> cpus             -- the names of all of the target's CPUs (not
+                                           aliases), sorted
+          list<feature> features        -- all of the target's features, sorted by name
+feature = string name
+          string description
+
+object_format = 0 unknown | 1 COFF | 2 DXContainer | 3 ELF | 4 GOFF | 5 MachO | 6 SPIR-V
+              | 7 Wasm | 8 XCOFF
+```
+
+The resolved target must have a code generator (`has_target_machine`), or the error is
+`unsupported`. The `data_layout` depends only on the triple for nearly every target, and is what
+a client puts in a module it generates for that triple; anything else about the sizes and
+alignments of types follows from it. The `cpu` is the spec's (or, for an alias, the CPU it stands
+for), the host's for `native`, or, for an empty one, whatever name the target gives its default
+(often `generic`, sometimes empty). `enabled_features` covers everything the CPU and the feature
+string turned on, including features that only describe the triple (e.g., x86-64's `64bit-mode`)
+or tune scheduling.
+
 ### Reserved kinds
 
-Kinds 2–5 are reserved for `ListTargets`, `DescribeTarget`, `Optimize`, and `Compile`, which
-later sessions of the plan add (see `PLAN.md` for their drafts). Until then, they are unknown
-request kinds.
+Kinds 4 and 5 are reserved for `Optimize` and `Compile`, which later sessions of the plan add (see
+`PLAN.md` for their drafts). Until then, they are unknown request kinds.

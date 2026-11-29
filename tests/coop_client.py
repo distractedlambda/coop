@@ -11,6 +11,8 @@ PROTOCOL_VERSION = 1
 
 class RequestKind(enum.IntEnum):
     INFO = 1
+    LIST_TARGETS = 2
+    DESCRIBE_TARGET = 3
 
 
 class Severity(enum.IntEnum):
@@ -34,6 +36,18 @@ class ErrorCode(enum.IntEnum):
     CODEGEN_FAILURE = 11
     UNSUPPORTED = 12
     INTERNAL_ERROR = 255
+
+
+class ObjectFormat(enum.IntEnum):
+    UNKNOWN = 0
+    COFF = 1
+    DXCONTAINER = 2
+    ELF = 3
+    GOFF = 4
+    MACHO = 5
+    SPIRV = 6
+    WASM = 7
+    XCOFF = 8
 
 
 # Exit statuses.
@@ -190,6 +204,33 @@ def decode_diagnostic(d):
     return Diagnostic(Severity(d.u8()), d.string())
 
 
+def encode_target_spec(e, triple=None, cpu="", features=""):
+    """Appends a target_spec to an Encoder."""
+    e.option(triple, Encoder.string)
+    e.string(cpu)
+    e.string(features)
+    return e
+
+
+def decode_target(d):
+    return {"name": d.string(), "description": d.string(), "has_target_machine": d.bool()}
+
+
+def decode_target_description(d):
+    return {
+        "triple": d.string(),
+        "target_name": d.string(),
+        "object_format": ObjectFormat(d.u8()),
+        "data_layout": d.string(),
+        "pointer_size": d.u32(),
+        "little_endian": d.bool(),
+        "cpu": d.string(),
+        "enabled_features": d.list(Decoder.string),
+        "cpus": d.list(Decoder.string),
+        "features": d.list(lambda d: {"name": d.string(), "description": d.string()}),
+    }
+
+
 class Coop:
     """A coop process. Its stderr goes to a temporary file, which can't fill up and block it."""
 
@@ -266,6 +307,14 @@ class Coop:
                 "host_features": d.list(Decoder.string),
             }
         return self.request(Encoder().u8(RequestKind.INFO).build(), decode).result
+
+    def list_targets(self):
+        body = Encoder().u8(RequestKind.LIST_TARGETS).build()
+        return self.request(body, lambda d: d.list(decode_target)).result
+
+    def describe_target(self, triple=None, cpu="", features=""):
+        body = encode_target_spec(Encoder().u8(RequestKind.DESCRIBE_TARGET), triple, cpu, features)
+        return self.request(body.build(), decode_target_description).result
 
     # Lifecycle.
 

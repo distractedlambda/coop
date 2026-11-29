@@ -18,6 +18,8 @@ constexpr uint32_t ProtocolVersion = 1;
 
 enum class RequestKind : uint8_t {
   Info = 1,
+  ListTargets = 2,
+  DescribeTarget = 3,
 };
 
 enum class Status : uint8_t {
@@ -47,6 +49,19 @@ enum class ErrorCode : uint8_t {
   CodegenFailure = 11,
   Unsupported = 12,
   InternalError = 255,
+};
+
+/// Object file formats, as DescribeTarget reports them.
+enum class ObjectFormat : uint8_t {
+  Unknown = 0,
+  COFF = 1,
+  DXContainer = 2,
+  ELF = 3,
+  GOFF = 4,
+  MachO = 5,
+  SPIRV = 6,
+  Wasm = 7,
+  XCOFF = 8,
 };
 
 /// Exit statuses of the coop process.
@@ -100,6 +115,8 @@ struct RequestContext {
 using Handler = llvm::Error (*)(RequestContext &Ctx);
 
 llvm::Error handleInfo(RequestContext &Ctx);
+llvm::Error handleListTargets(RequestContext &Ctx);
+llvm::Error handleDescribeTarget(RequestContext &Ctx);
 
 } // namespace coop
 
