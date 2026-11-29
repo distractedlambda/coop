@@ -69,6 +69,74 @@ jobs:
           df -h .
           du -sh .llvm/* 2>/dev/null || true
 
+  # Builds coop against each cached LLVM prefix and runs the test suite; release and hardened
+  # builds are also checked (static linking, split debug info) and uploaded.
+  coop:
+    name: coop (${{ matrix.config }}, ${{ matrix.os }})
+    needs: llvm
+    # Every job only needs its own prefix, so a failed LLVM job elsewhere shouldn't stop it (a
+    # missing prefix fails the restore step).
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        config: [test, release, hardened]
+    env:
+      EXE: ${{ matrix.config == 'hardened' && 'coop-hardened' || 'coop' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the toolchain
+        run: scripts/ci/install-toolchain.sh
+
+      - name: Compute the cache key
+        id: cache
+        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
+
+      - name: Restore the prefix
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          path: ${{ steps.cache.outputs.paths }}
+          fail-on-cache-miss: true
+
+      - name: Build coop
+        run: |
+          cmake --preset ${{ matrix.config }}
+          cmake --build --preset ${{ matrix.config }}
+
+      - name: Check the executable
+        if: matrix.config != 'test'
+        run: scripts/ci/check-executable.sh "build/${{ matrix.config }}/$EXE"
+
+      - name: Run the tests
+        run: ctest --test-dir build/${{ matrix.config }} --output-on-failure
+
+      - name: Package the executable
+        id: package
+        if: matrix.config != 'test'
+        run: scripts/ci/package.sh "build/${{ matrix.config }}/$EXE" dist
+
+      # Unzipped, so each archive is an artifact of its own, named after it.
+      - name: Upload the executable
+        if: matrix.config != 'test'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.archive }}
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the debug info
+        if: matrix.config != 'test'
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ steps.package.outputs.debug-archive }}
+          archive: false
+          if-no-files-found: error
+
   # Tests the Rhombus library against a coop built with the dev preset and apt.llvm.org's libLLVM,
   # so it needs none of the cached prefixes. x86_64 Linux only: the library has no platform-specific
   # code, and coop's own test suite covers coop itself.

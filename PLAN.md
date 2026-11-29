@@ -352,8 +352,18 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   Homebrew `llvm@23` with `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
 - Jobs: `llvm`, one per (platform, config) for `test`, `release`, and `hardened` (9 jobs), each of
   which looks up its prefix in the cache and only builds and saves it on a miss; then (session 7)
-  one `coop` job per (platform, config) that restores the prefix, builds, runs the tests, and (for
-  `release` and `hardened`) uploads the executable plus its debug file as artifacts.
+  `coop`, one per (platform, config), which waits for all the `llvm` jobs but runs unless the run
+  was cancelled (a missing prefix fails its restore step), restores its prefix, builds with the
+  config's preset, and runs the Python suite with `ctest`. For `release` and `hardened` it also
+  runs `scripts/ci/check-executable.sh` (Linux: no `PT_INTERP` or `PT_DYNAMIC`, a
+  `.gnu_debuglink`, and coop's own DWARF in `<exe>.debug`; macOS: only `/usr/lib` and
+  `/System/Library` libraries, a valid code signature after `strip`, and a `<exe>.dSYM` with the
+  executable's UUID and coop's own DWARF) and `scripts/ci/package.sh`, which makes
+  `<exe>-<arch>-<os>.tar.xz` (the executable and `LICENSE`) and `<exe>-<arch>-<os>-debug.tar.xz`
+  (`<exe>.debug` or `<exe>.dSYM`, in the same directory name, so extracting both puts the debug
+  info where debuggers look), with `<arch>` `x86_64` or `aarch64` (also on macOS) and `<os>`
+  `linux` or `macos`. Each archive is uploaded unzipped (`actions/upload-artifact@v7` with
+  `archive: false`), so it is an artifact of its own, named after the file; 12 per run.
 - Caching (`scripts/ci/llvm-cache.sh`, which the `llvm` and `coop` jobs both call so they agree on
   keys and paths): `actions/cache/restore` + `actions/cache/save`, split so that a built prefix is
   saved even if later steps fail. The key is `llvm-<epoch>-<config>-<os>-<arch>-<toolchain>-<hash>`,
@@ -454,8 +464,8 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
 5. **CI iteration latency**, since only the user can push.
 6. **musl toolchain and performance. (Retired in session 1.)** The toolchain worked on the first
    try (static, no `PT_INTERP`, exceptions and trapping UBSan fine), and with mimalloc the musl
-   build is the fastest of the three. Remaining unknown: the x86_64 sysroot, made the same way
-   on an x86_64 runner, is untested.
+   build is the fastest of the three. The x86_64 sysroot, made the same way on an x86_64
+   runner, built LLVM in CI (session 6); coop's link and tests against it are session 7's.
 7. **Release-build performance. (Resolved.)** The original single release configuration was
    ~3.5× slower than an ordinary optimized LLVM on the benchmark: assertions ×2.0, `-Os` ×1.5,
    trapping UBSan ×1.5. Hence `-O2` everywhere and the separate `release`/`hardened` binaries.
@@ -475,6 +485,9 @@ Defaults in bold are what sessions do until the user says otherwise.
 4. Is the GitHub repo public? Free `ubuntu-24.04-arm` runners and the larger free Linux runner
    sizes are for public repos. **Assume public.**
 5. Should CI also publish releases (e.g., attach artifacts to tags)? **Not yet**; artifacts only.
+   Before publishing binaries, add third-party notices to the archives: they hold only coop's
+   `LICENSE`, but the static executables also contain mimalloc and musl (MIT, whose notices must
+   accompany copies) besides LLVM (whose license exception waives that for binaries).
 6. Should CI run the Rhombus library's tests? **Yes, on x86_64 Linux only** (the `rhombus` job,
    since session 8, with an official Rhombus release rather than nightly snapshots, at the
    user's request).
@@ -562,23 +575,29 @@ Each session should end with everything committed, building, and its tests passi
       (e.g., `scripts/bench.py`, timing `Compile` with `default<O2>` on
       `.llvm/bench/ScalarEvolution.bc`), and check it reproduces session 1's numbers.
 
-### Session 6: CI, part 1 (LLVM builds and caching) — `waiting for the user's push`
+### Session 6: CI, part 1 (LLVM builds and caching) — `done`
 - [x] Workflow with the nine LLVM jobs, toolchain setup, cache restore/save, weekly cache warming
       (`.github/workflows/ci.yml`, `scripts/ci/`).
 - [x] `actionlint` and `shellcheck` clean; the Linux steps rehearsed in an `ubuntu:24.04` container
       on aarch64 (session log).
-- [ ] User pushes and reports; iterate until all nine prefixes build and cache. Things to look
+- [x] User pushes and reports; iterate until all nine prefixes build and cache. Things to look
       at in the first run: whether apt.llvm.org serves x86_64 as it does aarch64, disk space on
       the x86_64 runner, and the macOS jobs (Apple clang building LLVM 23 with ThinLTO and UBSan
       has never run).
 
-### Session 7: CI, part 2 (coop builds, tests, artifacts) — `todo`
-- [ ] `release` and `hardened` links (ThinLTO; fully static musl + mimalloc on Linux) and split
-      debug info per platform; verify the Linux binaries have no dynamic dependencies at all and the macOS one
-      only system libraries (`otool -L`).
-- [ ] Run the test suite against `test` and `release` builds on all three platforms.
-- [ ] Upload `coop`, `coop-hardened`, and their debug files per platform as artifacts.
-- Sessions 6 and 7 may merge if CI goes smoothly.
+### Session 7: CI, part 2 (coop builds, tests, artifacts) — `waiting for the user's push`
+- [x] `coop` jobs: `release` and `hardened` links (ThinLTO; fully static musl + mimalloc on
+      Linux) and split debug info per platform, checked by `scripts/ci/check-executable.sh`
+      (Linux: fully static; macOS: only system libraries, valid signature, matching dSYM).
+- [x] Run the test suite against the `test`, `release`, and `hardened` builds on all three
+      platforms.
+- [x] Package `coop`, `coop-hardened`, and their debug info per platform
+      (`scripts/ci/package.sh`) and upload the archives as artifacts.
+- [x] Fix the two tests that would fail on macOS (see the session log).
+- [ ] User pushes and reports; iterate until all nine `coop` jobs and the `rhombus` job pass.
+      First to look at: the macOS split debug info (`dsymutil` with ThinLTO's kept objects, and
+      `strip` keeping the ad-hoc signature), never run before; the x86_64 musl sysroot with coop;
+      and the Python suite on x86_64 and macOS hosts, where it has never run.
 
 ### Session 8: Rhombus library — `done` (CI job waiting for the user's push)
 - [x] Packages, wire codec, `Process` class with lifecycle, locking, stderr draining, crash
@@ -817,6 +836,20 @@ Each session should end with everything committed, building, and its tests passi
   a BSD `sha256sum` without GNU's `--status`, so `build-llvm.sh` compares digests itself now
   (preferring `shasum`). That changes the cache keys, so the next run rebuilds the Linux prefixes
   too.
+  Second CI run (2026-11-29, commit `845ec61`): all nine prefixes built and were cached, so
+  session 6 is done. Job times (each building its prefix from scratch, in parallel):
+
+  | | `ubuntu-24.04` (x86_64) | `ubuntu-24.04-arm` | `macos-15` |
+  |---|---|---|---|
+  | `test` | 39 min / 292 MB | 39 min / 289 MB | 75 min / 378 MB |
+  | `release` | 38 min / 440 MB | 22 min / 434 MB | 51 min / 328 MB |
+  | `hardened` | 48 min / 698 MB | 33 min / 692 MB | 68 min / 545 MB |
+
+  (sizes are the compressed cache entries, the Linux `release` and `hardened` ones with their
+  sysroot): 4.0 GB of the 10 GB budget in all. The runners had 80–102 GB (Linux) and ~40 GB
+  (macOS) free after a build. Toolchains: apt.llvm.org's clang 23.1.6 on both Linux runners;
+  Apple clang-1700.0.13.5 (Xcode 16.4) on `macos-15`. The `rhombus` job came after that commit,
+  so it hasn't run yet.
 
 - **2026-11-29 (session 8)**: Rhombus library: `rhombus/coop-lib` (collection `coop`) and
   `rhombus/coop` (tests, Scribble docs), summarized under [Rhombus library](#rhombus-library);
@@ -840,3 +873,23 @@ Each session should end with everything committed, building, and its tests passi
     on aarch64: toolchain and `llvm-23-dev` 20 s, `coop` (`dev`) build 5 s, Rhombus 1.1 install
     3 s, the Rhombus tests 11 s (all 120 pass on Racket 9.3 and Rhombus 1.1, as on this
     machine's development Racket 9.4.0.7); the Python suite passes against that `dev` build too.
+
+- **2026-11-29 (session 7)**: CI, part 2: the nine `coop` jobs (see [CI](#ci)), with their
+  steps in `scripts/ci/check-executable.sh` and `scripts/ci/package.sh`. Not yet run on GitHub.
+  Decisions and findings:
+  - The `coop` jobs run `test`, `release`, and `hardened` on all three platforms, and check and
+    upload `release` and `hardened` only. They wait for every `llvm` job (a matrix can't depend
+    on one cell of another) but run even if one failed, since each needs only its own prefix.
+  - Archives: tar.xz (`actions/upload-artifact`'s zips drop the executable bit), executable and
+    debug info separately (the debug info is about twice the size), uploaded unzipped
+    so they aren't wrapped in a zip. Locally (aarch64 Linux): `coop` 23 MB and its debug info
+    50 MB; `coop-hardened` 31 and 52 MB; packaging takes ~20 s each with `xz -T0` on 8 cores.
+  - Two tests assumed Linux and wouldn't have passed on macOS: `test_native_needs_the_host_arch`
+    compared architecture names, but Apple's process triple spells AArch64 `arm64`; and
+    `test_native` expected `native`'s CPU to be `host_cpu` verbatim, but on Apple silicon the host
+    CPU can be an alias (`apple-m1` for `apple-a14`), and `DescribeTarget` reports the CPU an
+    alias stands for. The latter now compares with describing `host_cpu` by name, and the spec
+    and the Rhombus docs say that aliases resolve for `native`, too.
+  - Rehearsed here: `check-executable.sh` and `package.sh` on the local `release` and `hardened`
+    builds (and the former rejects the dynamically linked `test` build), and all 127 tests on
+    `dev`, `test`, `release`, and `hardened`. The macOS paths of both scripts are untested.
