@@ -323,7 +323,8 @@ Notes:
   by CTest), sends requests, and checks responses; it sends stderr to a temporary file (which
   can't block `coop`) and fails any test whose stderr contains a UBSan report (`runtime error:`),
   and the client reports crashes with the stderr tail. `coop` defines `__ubsan_default_options`
-  (stack traces, exit status 4), so no `UBSAN_OPTIONS` is needed.
+  (stack traces, exit status 4, and `abort_on_error=0`, without which Apple's runtime aborts
+  instead), so no `UBSAN_OPTIONS` is needed.
 - The hidden `-coop-test-hook=<stdout|fatal-error|abort|ubsan>` option makes `coop` misbehave
   at the start of every request, so the tests can check stdout protection and how each kind of
   crash is reported.
@@ -907,3 +908,8 @@ Each session should end with everything committed, building, and its tests passi
     Rehearsed on this machine with the script's Racket 9.3 and Rhombus 1.1 (a copy of the repo and
     a scratch `PLTUSERHOME`): all 124 checks pass against `test`, `release`, and `hardened`, in
     8–11 s each, plus 3 s for the install.
+  - First GitHub run (`af4ff1a`): all 18 jobs passed except `coop (test, macos-15)`, whose
+    `test_ubsan` saw SIGABRT rather than exit status 4: the sanitizer runtime defaults
+    `abort_on_error` to 1 on Apple platforms, so its `Die()` aborts instead of exiting with
+    `exitcode`. `__ubsan_default_options` now sets `abort_on_error=0` (status 4 is what the Rhombus
+    docs promise too); `UBSAN_OPTIONS=abort_on_error=1` reproduces the failure on Linux.

@@ -66,8 +66,11 @@ void handleFatalError(void *, const char *Reason, bool GenCrashDiag) {
 } // namespace
 
 // Defaults for the UBSan runtime of the test build (other builds ignore this): stack traces, and
-// an exit status of its own for a report.
-extern "C" const char *__ubsan_default_options() { return "print_stacktrace=1:exitcode=4"; }
+// an exit status of its own for a report. On Apple platforms the runtime aborts after a report
+// by default (abort_on_error=1), which would make that status a SIGABRT.
+extern "C" const char *__ubsan_default_options() {
+  return "print_stacktrace=1:exitcode=4:abort_on_error=0";
+}
 
 int main(int argc, char **argv) {
   // coop ignores SIGPIPE instead (below), so that a client closing its end of stdout makes a
