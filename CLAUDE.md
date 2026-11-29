@@ -32,6 +32,16 @@ measurements) and commit it with the work.
 - `cmake/ubsan-ignorelist.txt` applies to LLVM and coop alike; every coop-specific entry must say
   why it exists.
 
+## Protocol and tests
+
+- [`docs/protocol.md`](docs/protocol.md) is the authoritative protocol spec; change it together
+  with any change to the wire format, and keep `tests/coop_client.py` (an independent client
+  written from the spec, not from the C++) in step with it.
+- Tests: `ctest --test-dir build/<preset> --output-on-failure` runs the end-to-end suite in
+  `tests/` (Python 3.10+, standard library only) against that preset's `coop`; or run
+  `COOP=<path> python3 -m unittest discover -s tests` directly. Run it against `test` (UBSan,
+  assertions) before committing, and against `release`/`hardened` when touching the build.
+
 ## C++ conventions
 
 - C++20, LLVM's naming and coding conventions, 100-column lines.

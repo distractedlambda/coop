@@ -1,0 +1,301 @@
+"""A client for coop's protocol, written from docs/protocol.md (not from the C++), so that the
+tests double-check the spec against the implementation. Standard library only."""
+
+import enum
+import struct
+import subprocess
+import tempfile
+
+PROTOCOL_VERSION = 1
+
+
+class RequestKind(enum.IntEnum):
+    INFO = 1
+
+
+class Severity(enum.IntEnum):
+    ERROR = 0
+    WARNING = 1
+    REMARK = 2
+    NOTE = 3
+
+
+class ErrorCode(enum.IntEnum):
+    MALFORMED_REQUEST = 1
+    UNKNOWN_REQUEST_KIND = 2
+    RESPONSE_TOO_LARGE = 3
+    INVALID_MODULE = 4
+    LINK_FAILURE = 5
+    VERIFICATION_FAILURE = 6
+    UNKNOWN_TARGET = 7
+    INVALID_TARGET_SPEC = 8
+    TARGET_MISMATCH = 9
+    INVALID_PIPELINE = 10
+    CODEGEN_FAILURE = 11
+    UNSUPPORTED = 12
+    INTERNAL_ERROR = 255
+
+
+# Exit statuses.
+EXIT_EOF = 0
+EXIT_STARTUP_FAILURE = 1
+EXIT_STREAM_FAILURE = 2
+EXIT_FATAL_ERROR = 3
+
+
+class DecodeError(Exception):
+    """A response doesn't decode as the spec says it should."""
+
+
+class Encoder:
+    def __init__(self):
+        self.parts = []
+
+    def u8(self, v):
+        self.parts.append(struct.pack("<B", v))
+        return self
+
+    def u32(self, v):
+        self.parts.append(struct.pack("<I", v))
+        return self
+
+    def i32(self, v):
+        self.parts.append(struct.pack("<i", v))
+        return self
+
+    def u64(self, v):
+        self.parts.append(struct.pack("<Q", v))
+        return self
+
+    def bool(self, v):
+        return self.u8(1 if v else 0)
+
+    def bytes(self, v):
+        self.u32(len(v))
+        self.parts.append(bytes(v))
+        return self
+
+    def string(self, v):
+        return self.bytes(v.encode("utf-8"))
+
+    def list(self, items, encode_item):
+        self.u32(len(items))
+        for item in items:
+            encode_item(self, item)
+        return self
+
+    def option(self, v, encode_value):
+        if v is None:
+            return self.u8(0)
+        self.u8(1)
+        encode_value(self, v)
+        return self
+
+    def raw(self, data):
+        self.parts.append(bytes(data))
+        return self
+
+    def build(self):
+        return b"".join(self.parts)
+
+
+class Decoder:
+    def __init__(self, data):
+        self.data = data
+        self.offset = 0
+
+    def _take(self, n, what):
+        if n > len(self.data) - self.offset:
+            raise DecodeError(f"{what} at offset {self.offset}: needs {n} bytes, "
+                              f"{len(self.data) - self.offset} remain")
+        chunk = self.data[self.offset:self.offset + n]
+        self.offset += n
+        return chunk
+
+    def u8(self):
+        return self._take(1, "u8")[0]
+
+    def u32(self):
+        return struct.unpack("<I", self._take(4, "u32"))[0]
+
+    def i32(self):
+        return struct.unpack("<i", self._take(4, "i32"))[0]
+
+    def u64(self):
+        return struct.unpack("<Q", self._take(8, "u64"))[0]
+
+    def bool(self):
+        v = self.u8()
+        if v > 1:
+            raise DecodeError(f"invalid bool {v}")
+        return v == 1
+
+    def bytes(self):
+        return self._take(self.u32(), "bytes")
+
+    def string(self):
+        # Lenient, as the spec recommends.
+        return self.bytes().decode("utf-8", errors="replace")
+
+    def list(self, decode_item):
+        return [decode_item(self) for _ in range(self.u32())]
+
+    def option(self, decode_value):
+        tag = self.u8()
+        if tag > 1:
+            raise DecodeError(f"invalid option tag {tag}")
+        return decode_value(self) if tag == 1 else None
+
+    def finish(self):
+        if self.offset != len(self.data):
+            raise DecodeError(f"{len(self.data) - self.offset} bytes left over in a response")
+
+
+class Diagnostic:
+    def __init__(self, severity, message):
+        self.severity = severity
+        self.message = message
+
+    def __repr__(self):
+        return f"Diagnostic({self.severity.name}, {self.message!r})"
+
+
+class CoopError(Exception):
+    """An error response."""
+
+    def __init__(self, code, message, diagnostics):
+        super().__init__(f"{code.name}: {message}")
+        self.code = code
+        self.message = message
+        self.diagnostics = diagnostics
+
+
+class CoopCrash(Exception):
+    """The process ended while a request was in flight."""
+
+    def __init__(self, returncode, stderr):
+        tail = stderr[-4000:]
+        super().__init__(f"coop died (exit status {returncode}); stderr ends with:\n{tail}")
+        self.returncode = returncode
+        self.stderr = stderr
+
+
+class Response:
+    def __init__(self, diagnostics, result):
+        self.diagnostics = diagnostics
+        self.result = result
+
+
+def decode_diagnostic(d):
+    return Diagnostic(Severity(d.u8()), d.string())
+
+
+class Coop:
+    """A coop process. Its stderr goes to a temporary file, which can't fill up and block it."""
+
+    def __init__(self, path, args=(), env=None):
+        self.path = path
+        self._stderr = tempfile.TemporaryFile()
+        self.proc = subprocess.Popen(
+            [path, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
+            env=env)
+        self.returncode = None
+
+    # Raw frames.
+
+    def send_frame(self, body):
+        self.send_raw(struct.pack("<I", len(body)) + body)
+
+    def send_raw(self, data):
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
+
+    def read_frame(self):
+        """Returns a response body, or None if stdout ended cleanly before one."""
+        header = self.proc.stdout.read(4)
+        if len(header) == 0:
+            return None
+        if len(header) < 4:
+            raise DecodeError("stdout ended in a frame's length")
+        (length,) = struct.unpack("<I", header)
+        body = self.proc.stdout.read(length)
+        if len(body) < length:
+            raise DecodeError("stdout ended in a frame's body")
+        return body
+
+    def exchange(self, body):
+        """Sends one request body and returns its response body, raising CoopCrash if the
+        process dies first."""
+        try:
+            self.send_frame(body)
+            response = self.read_frame()
+        except BrokenPipeError:
+            response = None
+        if response is None:
+            raise CoopCrash(self.wait(), self.stderr())
+        return response
+
+    # Decoded requests.
+
+    def request(self, body, decode_result):
+        """Sends a request body; returns a Response for an ok response (whose result is
+        decode_result applied to a Decoder) or raises CoopError for an error response."""
+        d = Decoder(self.exchange(body))
+        status = d.u8()
+        diagnostics = d.list(decode_diagnostic)
+        if status == 0:
+            result = decode_result(d)
+            d.finish()
+            return Response(diagnostics, result)
+        if status == 1:
+            code = ErrorCode(d.u8())
+            message = d.string()
+            d.finish()
+            raise CoopError(code, message, diagnostics)
+        raise DecodeError(f"invalid status {status}")
+
+    def info(self):
+        def decode(d):
+            return {
+                "protocol_version": d.u32(),
+                "coop_version": d.string(),
+                "llvm_version": d.string(),
+                "process_triple": d.string(),
+                "default_target_triple": d.string(),
+                "host_cpu": d.string(),
+                "host_features": d.list(Decoder.string),
+            }
+        return self.request(Encoder().u8(RequestKind.INFO).build(), decode).result
+
+    # Lifecycle.
+
+    def close_stdin(self):
+        try:
+            self.proc.stdin.close()
+        except BrokenPipeError:
+            pass
+
+    def wait(self, timeout=60):
+        if self.returncode is None:
+            self.close_stdin()
+            self.returncode = self.proc.wait(timeout)
+            self.proc.stdout.close()
+        return self.returncode
+
+    def close(self):
+        """Closes stdin and returns the exit status."""
+        return self.wait()
+
+    def kill(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        return self.wait()
+
+    def stderr(self):
+        self._stderr.seek(0)
+        return self._stderr.read().decode("utf-8", errors="replace")
+
+    def dispose(self):
+        """Kills the process if it's still running and releases everything it holds."""
+        self.kill()
+        self._stderr.close()

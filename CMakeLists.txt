@@ -118,7 +118,13 @@ endif()
 
 #=== coop ==========================================================================================
 
-add_executable(coop src/main.cpp)
+add_executable(coop
+  src/bench.cpp
+  src/handlers/info.cpp
+  src/main.cpp
+  src/protocol.cpp
+  src/server.cpp
+  src/wire.cpp)
 # The hardened release build is `coop-hardened`, so it can ship next to the plain one.
 set(COOP_OUTPUT_NAME "coop" CACHE STRING "File name of the coop executable")
 set_target_properties(coop PROPERTIES OUTPUT_NAME "${COOP_OUTPUT_NAME}")
@@ -156,3 +162,17 @@ if(COOP_SPLIT_DEBUG_INFO)
 endif()
 
 install(TARGETS coop)
+
+#=== Tests =========================================================================================
+
+# The end-to-end tests in tests/ need only Python's standard library.
+enable_testing()
+find_package(Python3 3.10 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME protocol
+    COMMAND "${Python3_EXECUTABLE}" -m unittest discover --start-directory tests --verbose
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_tests_properties(protocol PROPERTIES ENVIRONMENT "COOP=$<TARGET_FILE:coop>")
+else()
+  message(WARNING "No Python 3 interpreter (3.10 or later), so no tests")
+endif()

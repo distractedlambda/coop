@@ -115,21 +115,36 @@ rhombus/coop/                       umbrella package: Rhombus tests and Scribble
 
 ### Source structure (draft)
 
-- `wire.{h,cpp}`: frame I/O and a bounds-checked reader/writer for the primitive encodings.
-- `protocol.{h,cpp}`: request/response structs and their encode/decode.
+Sessions 3–5 add the files not yet written.
+
+- `wire.{h,cpp}`: frame I/O and a bounds-checked reader/writer for the primitive encodings. The
+  reader's failures are sticky (reads after one return zeros), so a handler decodes a whole
+  request and checks once.
+- `protocol.{h,cpp}`: protocol constants (kinds, error codes, severities, exit statuses),
+  `RequestError` (an `llvm::ErrorInfo` with an error code), and the handler interface
+  (`RequestContext`: the request's reader, a writer for the result, the diagnostics list).
+- `server.{h,cpp}`: the request loop, dispatch by kind, response assembly, and the hidden
+  `-coop-test-hook` that misbehaves on purpose for the tests.
 - `modules.{h,cpp}`: loading, linking, verification, triple/data-layout reconciliation.
 - `target.{h,cpp}`: target-spec resolution and `TargetMachine` construction.
 - `diagnostics.{h,cpp}`: context diagnostic handler; error type carrying a code and diagnostics.
 - `handlers/{info,targets,optimize,compile}.cpp`: one file per request kind.
-- `main.cpp`: process setup and the request loop.
+- `main.cpp`: process setup (stdout protection, SIGPIPE, fatal-error handler, target
+  initialization, `cl::opt` parsing).
+- `bench.{h,cpp}`: session 1's skeleton, kept as the `-coop-bench=N` mode so builds stay
+  comparable until `Compile` exists; then a client-side script replaces it (session 5).
 - LLVM builds with `-fno-rtti` and `coop` must match; use `llvm::Error`/`Expected` instead of
   exceptions (`-fno-exceptions`).
 
-## Protocol (draft)
+## Protocol
 
-The authoritative spec will be `docs/protocol.md` (session 2). This is the starting point.
+**[`docs/protocol.md`](docs/protocol.md) is the authoritative spec** (since session 2) for the
+transport, exit statuses, encoding, framing, responses, diagnostics, error codes, versioning, and
+every implemented request kind. The encoding and message sections below are the original draft,
+kept for history; the request kinds not yet in the spec (2–5) are still drafts here, and each
+session that implements one moves it into the spec.
 
-### Encoding
+### Encoding (superseded by `docs/protocol.md`)
 
 - All integers little-endian. Primitives: `u8`, `u32`, `i32`, `u64`; `bool` = `u8` 0/1.
 - `bytes` = `u32` length + raw bytes; `string` = `bytes` holding UTF-8.
@@ -139,7 +154,7 @@ The authoritative spec will be `docs/protocol.md` (session 2). This is the start
   a body that fails to decode yields an error response without desynchronizing the stream.
 - `u32` lengths cap a frame at 4 GiB, which is plenty for bitcode; revisit if that proves wrong.
 
-### Messages
+### Messages (superseded by `docs/protocol.md`)
 
 ```
 request  = u8 kind, <kind-specific fields>
@@ -154,7 +169,7 @@ Error codes (draft): malformed request, unknown request kind, invalid module (pa
 link failure, verification failure, unknown/unsupported target, invalid target spec (CPU/features),
 data-layout/triple mismatch, invalid pass pipeline, codegen failure.
 
-### Request kinds
+### Request kinds (draft for kinds 2–5)
 
 Common structures:
 
@@ -288,10 +303,14 @@ Notes:
 - End-to-end tests in Python 3 using only the standard library (`unittest`), so they run on every
   CI runner without installing anything. `tests/coop_client.py` is an *independent* implementation
   of the protocol, written from `docs/protocol.md`, which double-checks the spec against the C++.
-- A fixture starts `coop` (path from the `COOP` environment variable, set by CTest), sends
-  requests, and checks responses; it captures stderr and fails any test whose stderr contains a
-  UBSan report (`runtime error:`), and it reports crashes with the stderr tail. `UBSAN_OPTIONS`
-  turns on stack traces.
+- A fixture (`tests/harness.py`) starts `coop` (path from the `COOP` environment variable, set
+  by CTest), sends requests, and checks responses; it sends stderr to a temporary file (which
+  can't block `coop`) and fails any test whose stderr contains a UBSan report (`runtime error:`),
+  and the client reports crashes with the stderr tail. `coop` defines `__ubsan_default_options`
+  (stack traces, exit status 4), so no `UBSAN_OPTIONS` is needed.
+- The hidden `-coop-test-hook=<stdout|fatal-error|abort|ubsan>` option makes `coop` misbehave
+  at the start of every request, so the tests can check stdout protection and how each kind of
+  crash is reported.
 - Test modules live as `.ll` files under `tests/inputs/` (textual IR is accepted, so no `llvm-as`
   is needed), with a few checked-in `.bc` files to exercise the bitcode path.
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
@@ -430,20 +449,23 @@ Each session should end with everything committed, building, and its tests passi
 - [x] musl spike: works; musl + mimalloc is the fastest libc option (session log; risk 6).
 - [x] Recorded the local prefixes in the user's global instructions.
 
-### Session 2: protocol foundation — `todo`
-- [ ] `docs/protocol.md`: final encoding, framing, status/diagnostics, error codes, versioning.
-- [ ] `wire`/`protocol` C++ modules; request loop with stdout protection, fatal-error handler,
+### Session 2: protocol foundation — `done`
+- [x] `docs/protocol.md`: final encoding, framing, status/diagnostics, error codes, versioning.
+- [x] `wire`/`protocol` C++ modules; request loop with stdout protection, fatal-error handler,
       `cl::opt` forwarding; malformed-frame handling; the `Info` request.
-- [ ] Python client (`tests/coop_client.py`) and harness (UBSan-report detection, crash reporting),
+- [x] Python client (`tests/coop_client.py`) and harness (UBSan-report detection, crash reporting),
       wired into CTest.
-- [ ] Tests: `Info`; EOF handling; unknown kind; truncated/oversized/garbage bodies; many requests
-      in one process.
+- [x] Tests: `Info`; EOF handling; unknown kind; truncated/oversized/garbage bodies; many requests
+      in one process. (Truncated *fields* need a kind with fields; session 3's tests add them.)
 
 ### Session 3: target queries — `todo`
+- [ ] Move `ListTargets` and `DescribeTarget` (and `target_spec`) from the draft into
+      `docs/protocol.md`; add their kinds to `RequestKind` and to `tests/coop_client.py`.
 - [ ] Target-spec resolution (triple normalization, default/`native` CPU, feature strings,
       `TargetMachine` creation, useful errors) as a shared helper.
 - [ ] `ListTargets` and `DescribeTarget`.
-- [ ] Tests: data layouts for several triples, CPU/feature lists, `native`, unknown triple/CPU.
+- [ ] Tests: data layouts for several triples, CPU/feature lists, `native`, unknown triple/CPU;
+      truncated requests and invalid `bool`s/option tags/enums (the first kinds with fields).
 
 ### Session 4: modules and `Optimize` — `todo`
 - [ ] Module loading (bitcode/text), per-request context and diagnostic handler, linking
@@ -459,6 +481,9 @@ Each session should end with everything committed, building, and its tests passi
 - [ ] Tests across x86_64, aarch64, riscv64, and wasm32: object formats, symbols in assembly,
       reloc-model effects, codegen errors; a crash (fatal error) is reported as a crash by the
       harness.
+- [ ] Replace `-coop-bench` (`src/bench.cpp`) with a script that benchmarks through the protocol
+      (e.g., `scripts/bench.py`, timing `Compile` with `default<O2>` on
+      `.llvm/bench/ScalarEvolution.bc`), and check it reproduces session 1's numbers.
 
 ### Session 6: CI, part 1 (LLVM builds and caching) — `todo`
 - [ ] Workflow with the nine LLVM jobs, toolchain setup, cache restore/save, weekly cache warming.
