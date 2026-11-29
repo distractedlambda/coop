@@ -333,7 +333,11 @@ Notes:
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
   instructions in assembly output, for several targets (x86_64, aarch64, riscv64, wasm32, at least).
 - `ctest` runs the Python suite; CI runs it against the `test`, `release`, and `hardened` builds.
-- The Rhombus library has its own `raco test` suite that runs against a built `coop`.
+- The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 120 checks) that
+  runs against the `coop` that `COOP` names: `COOP=build/test/coop raco test
+  rhombus/coop/coop/tests`, or `scripts/ci/test-rhombus.sh build/test/coop`, which also installs
+  the library if needed. `rhombus/coop/coop/tests/fake-coop.sh` stands in for a misbehaving `coop` (wrong protocol
+  version, malformed response, a crash, no answer).
 
 ## CI
 
@@ -363,6 +367,12 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   317 MB, `hardened` 557 MB, the sysroot 63 MB, so the nine entries need about 3.5 GB of the 10 GB
   per-repository budget, leaving room for stale entries after a key change. If eviction or size
   still bites, switch to storing prefixes as release assets or OCI artifacts on GHCR.
+- `rhombus` (session 8): on `ubuntu-24.04` only, builds `coop` with the `dev` preset against
+  apt.llvm.org's `libLLVM` (`install-toolchain.sh --llvm-dev`), so it needs no cached prefix and
+  runs alongside the `llvm` jobs; installs the official Rhombus 1.1 release's "Rhombus + Racket
+  minimal" distribution (Racket 9.3, prebuilt `rhombus-lib`, no docs; pinned with SHA-256s in
+  `install-racket.sh`, not `versions.sh`, whose hash is in every LLVM cache key); and runs
+  `test-rhombus.sh`. It doesn't build the docs, which would need the full distribution.
 - Concurrency: one run per ref; a newer run cancels an older one only for pull requests, since
   cancelling a run on `main` would throw away LLVM builds about to be cached.
 - Workflows are checked locally with `actionlint`, and shell scripts with `shellcheck`
@@ -372,37 +382,47 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   runner-image rollout changes Xcode between the two jobs of one run, the macOS `coop` job misses
   the cache; pin Xcode (`DEVELOPER_DIR`) if that happens.
 
-## Rhombus library (draft)
+## Rhombus library
 
-- Packages `rhombus/coop-lib` (implementation; collection `coop`) and `rhombus/coop` (tests,
-  Scribble docs), following the layout of the Pille repo. Check the package catalog for name
-  clashes before settling on `coop`.
-- Spawns `coop` via `rhombus/subprocess`, under its own custodian. The executable comes from an
-  explicit argument, else the `COOP` environment variable, else `PATH`; a `~hardened` option
-  picks `coop-hardened` instead (see [Builds](#builds)).
-- stderr is drained continuously by a thread into a bounded buffer (so a chatty `coop` can't block
-  on a full pipe), and the tail is attached to crash exceptions.
-- A lock serializes requests per process (one in flight at a time, as the protocol requires).
-- Sketch:
+**The Scribble docs (`rhombus/coop/coop/scribblings/coop.scrbl`) are the authoritative reference**
+(since session 8); this is a summary of the design.
 
-  ```
-  import coop
-
-  def p = coop.Process()
-  p.info()
-  p.targets()
-  p.describe_target(~triple: "aarch64-unknown-linux-gnu", ~cpu: "neoverse-v2")
-  p.optimize([main_bc, runtime_bc], ~pipeline: "default<O2>", ~preserve: ["main"])
-  p.compile([main_bc], ~triple: "x86_64-unknown-linux-gnu", ~reloc: #'pic, ~output: #'object)
-  p.close()
-  ```
-
-- Errors: an exception carrying the error code, message, and diagnostics for error responses; a
-  distinct crash exception (exit status, stderr tail) when the process dies. After a crash, the
-  next request restarts the process transparently (the protocol is stateless, so nothing is
-  lost); successful responses also return their warnings/remarks.
-- Docs follow the user's Scribble prose style (see their global instructions); code follows their
-  Rhombus style.
+- Packages `rhombus/coop-lib` (implementation, collection `coop`; depends only on `base` and
+  `rhombus-lib`) and `rhombus/coop` (tests and docs), laid out like the Pille repo. No package
+  named `coop` or `coop-lib` exists in the catalog.
+- `coop-lib/coop/private/`: `wire.rhm` (an `Encoder` over a byte-string port and a bounds-checked
+  `Decoder` whose failures throw `coop.Failure`), `types.rhm` (enums, result classes, exceptions,
+  and the enums' encodings), `process.rhm` (`coop.Process` and the request codecs); `main.rhm`
+  re-exports them. The library is `#lang rhombus/static`; the tests are dynamic Rhombus.
+- `coop.Process(~executable, ~hardened, ~args, ~stderr)`: the executable comes from
+  `~executable`, else `COOP` (`COOP_HARDENED` with `~hardened`), else `coop` (`coop-hardened`) on
+  `PATH`, made absolute once. The subprocess runs in a new process group under its own custodian
+  (with `subprocess.current_custodian_mode` `#'kill`); a thread drains stderr into a 64 KiB tail
+  (and optionally echoes it to a port). The constructor and every restart send `Info` and check
+  the protocol version against its frozen prefix.
+- One request at a time per process, by a semaphore; a request that escapes mid-exchange (e.g., a
+  break) kills the subprocess, since the stream is out of sync. The end of the response stream
+  (EOF, a short frame, or a failed write) is `coop.Crash` (exit status, stderr tail); the next
+  request restarts transparently. `close()` closes stdin and waits; later requests fail.
+  `kill()` kills the subprocess without closing the `Process`: an in-flight request gets `Crash`,
+  and otherwise the next request restarts.
+- Methods: `info()`, `targets()`, `describe_target(~triple, ~cpu, ~features)`, `optimize(modules,
+  ...)`, `compile(modules, ...)`, with keyword arguments for every protocol field. Modules are one
+  or a list of bitcode (`Bytes`) or textual IR (`String`); features are a string or a list.
+  Tri-state options (`option<bool>`) take `#'default` for absent; models take `#false`.
+  `optimize` sends no target spec when triple, CPU, and features are all empty (the only
+  difference from an empty spec is an error); `compile` includes the optimization step when any
+  of its options is given (an empty pipeline if only `~preserve` or tuning options are).
+- Results are classes (`Info`, `Target`, `TargetDescription`, `Feature`); `optimize` and
+  `compile` return `Optimized`/`Compiled`, which carry the response's diagnostics (the three
+  query kinds never have any, and the library drops theirs). Text results (textual IR, assembly)
+  are decoded leniently into strings; bitcode and objects stay byte strings.
+- Exceptions: `coop.Failure` (extends `Exn.Fail`; executable not found, version mismatch,
+  malformed response, closed process), `coop.ErrorResponse` (code, `coop`'s message,
+  diagnostics), and `coop.Crash` (exit status, stderr tail; its message leaves out the frames of
+  LLVM's stack traces, which otherwise bury the `LLVM ERROR:` line).
+- Not done: replaying a crashed request on `coop-hardened` (the docs mention the option of using
+  one), a pool of processes, timeouts.
 
 ## Risks
 
@@ -452,8 +472,9 @@ Defaults in bold are what sessions do until the user says otherwise.
 4. Is the GitHub repo public? Free `ubuntu-24.04-arm` runners and the larger free Linux runner
    sizes are for public repos. **Assume public.**
 5. Should CI also publish releases (e.g., attach artifacts to tags)? **Not yet**; artifacts only.
-6. Should CI run the Rhombus library's tests (installing a Racket snapshot and Rhombus)? **Yes, on
-   x86_64 Linux only**, once the library exists.
+6. Should CI run the Rhombus library's tests? **Yes, on x86_64 Linux only** (the `rhombus` job,
+   since session 8, with an official Rhombus release rather than nightly snapshots, at the
+   user's request).
 7. ~~How should CI do the release link, given that full LTO needs 17–21 GB?~~ (resolved
    2026-11-28: ThinLTO everywhere; it fits free runners and costs ~10–12% speed.)
 8. ~~Should the release build trade some checking for speed?~~ (resolved 2026-11-28: `-O2`
@@ -556,13 +577,13 @@ Each session should end with everything committed, building, and its tests passi
 - [ ] Upload `coop`, `coop-hardened`, and their debug files per platform as artifacts.
 - Sessions 6 and 7 may merge if CI goes smoothly.
 
-### Session 8: Rhombus library — `todo`
-(Can run in parallel with sessions 6–7 once session 5 has settled the protocol.)
-- [ ] Packages, wire codec, `Process` class with lifecycle, locking, stderr draining, crash
+### Session 8: Rhombus library — `done` (CI job waiting for the user's push)
+- [x] Packages, wire codec, `Process` class with lifecycle, locking, stderr draining, crash
       detection and restart, and protocol-version check.
-- [ ] One method per request kind with keyword arguments and decoded results.
-- [ ] `raco test` suite against a built `coop`; Scribble docs.
-- [ ] (If open question 6 stays "yes") a CI job running the Rhombus tests.
+- [x] One method per request kind with keyword arguments and decoded results.
+- [x] `raco test` suite against a built `coop`; Scribble docs.
+- [x] A CI job running the Rhombus tests (`rhombus`), rehearsed in an `ubuntu:24.04` container.
+- [ ] User pushes and reports on the `rhombus` job.
 
 ### Session 9: hardening and polish — `todo`
 - [ ] Fuzz the request decoder (libFuzzer, local only) and fix findings. Fuzz coop's decoding,
@@ -793,3 +814,26 @@ Each session should end with everything committed, building, and its tests passi
   a BSD `sha256sum` without GNU's `--status`, so `build-llvm.sh` compares digests itself now
   (preferring `shasum`). That changes the cache keys, so the next run rebuilds the Linux prefixes
   too.
+
+- **2026-11-29 (session 8)**: Rhombus library: `rhombus/coop-lib` (collection `coop`) and
+  `rhombus/coop` (tests, Scribble docs), summarized under [Rhombus library](#rhombus-library);
+  120 `raco test` checks pass against `test`, `dev`, `release`, and `hardened` (3–4 s each).
+  Decisions and findings:
+  - Results are classes, and `optimize`/`compile` return `Optimized`/`Compiled` with the
+    response's diagnostics; protocol enums are Rhombus `enum`s of symbols. Tri-state options use
+    `#'default`; `optimize` omits the target spec when triple, CPU, and features are all empty,
+    and `compile` includes the optimization step when any of its options is given.
+  - Exceptions are `coop.Failure` (extends `Exn.Fail`) with subclasses `coop.ErrorResponse` and
+    `coop.Crash`, rather than Pille's `Exn.Fail.X` convention, so prefixed uses stay short
+    (`coop.Crash`, not `coop.Exn.Fail.Coop.Crash`).
+  - The version check reads only `Info`'s frozen prefix, so it works against any future `coop`.
+    The tests use `rhombus/coop/coop/tests/fake-coop.sh` for a wrong version, a malformed
+    response, a crash with a known exit status and stderr, and a request that never gets an
+    answer (cancelled by `kill()` from another thread).
+  - A crash's message leaves out the frames of LLVM's stack traces: a 4 KiB tail of a
+    `Cannot select` crash was all frames, without the `LLVM ERROR:` line.
+  - CI: `rhombus` job (see [CI](#ci)). Utah's snapshot hosts refused connections during the
+    session, which is one more reason for the release. Rehearsed in an `ubuntu:24.04` container
+    on aarch64: toolchain and `llvm-23-dev` 20 s, `coop` (`dev`) build 5 s, Rhombus 1.1 install
+    3 s, the Rhombus tests 11 s (all 120 pass on Racket 9.3 and Rhombus 1.1, as on this
+    machine's development Racket 9.4.0.7); the Python suite passes against that `dev` build too.

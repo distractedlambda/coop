@@ -53,6 +53,19 @@ measurements) and commit it with the work.
 - `scripts/bench.py` benchmarks a build through the protocol (timing `Compile` requests); run it
   under `hyperfine` to compare builds.
 
+## Rhombus library
+
+- `rhombus/coop-lib` (collection `coop`) is the client library and `rhombus/coop` holds its tests
+  and Scribble docs, which are its reference. Install both as linked packages (`raco pkg install
+  --auto --link rhombus/coop-lib rhombus/coop`) and rebuild after edits with `raco setup --pkgs
+  coop coop-lib`.
+- Tests: `scripts/ci/test-rhombus.sh build/<preset>/coop` (or `COOP=<path> raco test
+  rhombus/coop/coop/tests`). Run them along with the Python suite when touching the protocol;
+  a protocol change means changing the library, its docs, `docs/protocol.md`, and
+  `tests/coop_client.py` together.
+- Rhombus code follows the user's Rhombus style, and the docs their Scribble prose style (see
+  their global instructions).
+
 ## C++ conventions
 
 - C++20, LLVM's naming and coding conventions, 100-column lines.

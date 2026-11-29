@@ -10,8 +10,22 @@
 #
 # On GitHub Actions, it puts the toolchain first on PATH for the job's later steps.
 #
-# Usage: install-toolchain.sh
+# With --llvm-dev (Linux only), it also installs apt.llvm.org's LLVM development package, whose
+# shared libLLVM the dev preset can build coop against, with -DLLVM_DIR=/usr/lib/llvm-<major>/lib/
+# cmake/llvm.
+#
+# Usage: install-toolchain.sh [--llvm-dev]
 set -euo pipefail
+
+llvm_dev=false
+case "${1:-}" in
+  "") ;;
+  --llvm-dev) llvm_dev=true ;;
+  *)
+    echo "usage: install-toolchain.sh [--llvm-dev]" >&2
+    exit 1
+    ;;
+esac
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/../versions.sh"
@@ -34,8 +48,11 @@ case "$(uname -s)" in
       $sudo tee /etc/apt/sources.list.d/apt.llvm.org.list >/dev/null
     $sudo apt-get update -q
     v=$CI_CLANG_MAJOR
-    $sudo apt-get install -y -q --no-install-recommends \
-      "clang-$v" "lld-$v" "llvm-$v" "libclang-rt-$v-dev"
+    packages=("clang-$v" "lld-$v" "llvm-$v" "libclang-rt-$v-dev")
+    if $llvm_dev; then
+      packages+=("llvm-$v-dev")
+    fi
+    $sudo apt-get install -y -q --no-install-recommends "${packages[@]}"
     # Unversioned names (clang, ld.lld, llvm-ar, ...), ahead of any other clang on the runner.
     bin_dir=/usr/lib/llvm-$v/bin
     export PATH="$bin_dir:$PATH"
@@ -46,6 +63,10 @@ case "$(uname -s)" in
     fi
     ;;
   Darwin)
+    if $llvm_dev; then
+      echo "--llvm-dev is for Linux only" >&2
+      exit 1
+    fi
     command -v ninja >/dev/null || brew install ninja
     ;;
   *)

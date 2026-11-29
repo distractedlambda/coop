@@ -68,3 +68,27 @@ jobs:
         run: |
           df -h .
           du -sh .llvm/* 2>/dev/null || true
+
+  # Tests the Rhombus library against a coop built with the dev preset and apt.llvm.org's libLLVM,
+  # so it needs none of the cached prefixes. x86_64 Linux only: the library has no platform-specific
+  # code, and coop's own test suite covers coop itself.
+  rhombus:
+    name: Rhombus library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the toolchain and LLVM
+        run: scripts/ci/install-toolchain.sh --llvm-dev
+
+      - name: Build coop
+        run: |
+          cmake --preset dev -DLLVM_DIR="$(llvm-config --cmakedir)"
+          cmake --build --preset dev
+
+      - name: Install Racket and Rhombus
+        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
+
+      - name: Run the tests
+        run: scripts/ci/test-rhombus.sh build/dev/coop
