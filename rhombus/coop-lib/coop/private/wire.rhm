@@ -44,7 +44,11 @@ class Encoder(private port :: Port.Output.String):
       encode_item(item)
 
   // `absent` (`#false` by default) is absent.
-  method option(v, encode_value :: Function.of_arity(1), ~absent: absent = #false):
+  method option(
+    v,
+    encode_value :: Function.of_arity(1),
+    ~absent: absent = #false,
+  ):
     if v == absent
     | u8(0)
     | u8(1)

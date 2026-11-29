@@ -44,10 +44,8 @@ fun drain(err :: Port.Input, tail :: Tail, echo :: maybe(Port.Output)):
         | ~else:
             #void
         let all = tail.bytes ++ chunk
-        tail.bytes := (if all.length() > stderr_tail_size
-                       | all.subbytes(all.length() - stderr_tail_size,
-                                      all.length())
-                       | all)
+        let n = all.length()
+        tail.bytes := all.subbytes(n - math.min(n, stderr_tail_size), n)
         loop()
     | ~else:
         #void
@@ -209,9 +207,11 @@ fun decode_response(body :: Bytes, decode_result :: Function.of_arity(1)):
       throw_failure("coop: malformed response: invalid status " +& status)
 
 //==============================================================================
-class Process(executable :: Path,
-              args :: List.of(String),
-              private echo :: maybe(Port.Output)):
+class Process(
+  executable :: Path,
+  args :: List.of(String),
+  private echo :: maybe(Port.Output),
+):
   implements Closeable
 
   private field running :: maybe(Running) = #false
@@ -311,9 +311,9 @@ class Process(executable :: Path,
         line,
       "\n")
     let message_tail:
-      if summary.length() > message_tail_size
-      | "..." ++ summary.substring(summary.length() - message_tail_size,
-                                   summary.length())
+      let n = summary.length()
+      if n > message_tail_size
+      | "..." ++ summary.substring(n - message_tail_size, n)
       | summary
     throw Crash(
       "coop: the process died (exit status " +& status
@@ -404,14 +404,14 @@ class Process(executable :: Path,
     ~features: features :: String || List.of(String) = "",
     ~pipeline: pipeline :: String = "",
     ~preserve: preserve :: maybe(List.of(String || Bytes)) = #false,
-    ~loop_interleaving: loop_interleaving :: Boolean || matching(#'default)
-                          = #'default,
-    ~loop_unrolling: loop_unrolling :: Boolean || matching(#'default)
-                       = #'default,
-    ~merge_functions: merge_functions :: Boolean || matching(#'default)
-                        = #'default,
-    ~inliner_threshold: inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF))
-                          = #false,
+    ~loop_interleaving:
+      loop_interleaving :: Boolean || matching(#'default) = #'default,
+    ~loop_unrolling:
+      loop_unrolling :: Boolean || matching(#'default) = #'default,
+    ~merge_functions:
+      merge_functions :: Boolean || matching(#'default) = #'default,
+    ~inliner_threshold:
+      inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF)) = #false,
     ~output: output :: Any.of(#'bitcode, #'text) = #'bitcode,
   ) :: Optimized:
     let e = Encoder()
@@ -436,22 +436,22 @@ class Process(executable :: Path,
     ~features: features :: String || List.of(String) = "",
     ~pipeline: pipeline :: maybe(String) = #false,
     ~preserve: preserve :: maybe(List.of(String || Bytes)) = #false,
-    ~loop_interleaving: loop_interleaving :: Boolean || matching(#'default)
-                          = #'default,
-    ~loop_unrolling: loop_unrolling :: Boolean || matching(#'default)
-                       = #'default,
-    ~merge_functions: merge_functions :: Boolean || matching(#'default)
-                        = #'default,
-    ~inliner_threshold: inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF))
-                          = #false,
+    ~loop_interleaving:
+      loop_interleaving :: Boolean || matching(#'default) = #'default,
+    ~loop_unrolling:
+      loop_unrolling :: Boolean || matching(#'default) = #'default,
+    ~merge_functions:
+      merge_functions :: Boolean || matching(#'default) = #'default,
+    ~inliner_threshold:
+      inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF)) = #false,
     ~output: output :: Any.of(#'object, #'assembly) = #'object,
     ~opt_level: opt_level :: OptLevel = #'default,
     ~reloc_model: reloc_model :: maybe(RelocModel) = #false,
     ~code_model: code_model :: maybe(CodeModel) = #false,
-    ~function_sections: function_sections :: Boolean || matching(#'default)
-                          = #'default,
-    ~data_sections: data_sections :: Boolean || matching(#'default)
-                      = #'default,
+    ~function_sections:
+      function_sections :: Boolean || matching(#'default) = #'default,
+    ~data_sections:
+      data_sections :: Boolean || matching(#'default) = #'default,
   ) :: Compiled:
     let e = Encoder()
     e.u8(kind_compile)

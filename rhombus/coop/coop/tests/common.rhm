@@ -81,4 +81,5 @@ fun error_code(thunk :: Function.of_arity(0)) :~ maybe(coop.ErrorCode):
       e.code
 
 fun starts_with(b :: Bytes, prefix :: Bytes) :~ Boolean:
-  b.length() >= prefix.length() && b.subbytes(0, prefix.length()).snapshot() == prefix
+  let n = prefix.length()
+  b.length() >= n && b.subbytes(0, n).snapshot() == prefix
