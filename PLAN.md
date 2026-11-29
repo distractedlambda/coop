@@ -119,9 +119,7 @@ rhombus/coop/                       umbrella package: Rhombus tests and Scribble
   output of the pipeline (cheap relative to optimization; avoids confusing crashes deep inside
   passes).
 
-### Source structure (draft)
-
-Session 5 adds the files not yet written.
+### Source structure
 
 - `wire.{h,cpp}`: frame I/O and a bounds-checked reader/writer for the primitive encodings. The
   reader's failures are sticky (reads after one return zeros), so a handler decodes a whole
@@ -135,14 +133,16 @@ Session 5 adds the files not yet written.
   reconciliation (session 4).
 - `optimize.{h,cpp}`: decoding `optimize_options`, internalizing, and running a pipeline, shared by
   `Optimize` and `Compile` (session 4).
-- `target.{h,cpp}`: target-spec decoding and resolution, `TargetMachine` construction (session 3).
+- `target.{h,cpp}`: target-spec decoding and resolution (session 3), and `TargetMachine`
+  construction, including the module-flag defaults and the checks of relocation and code models
+  that keep LLVM from reporting fatal errors for ones a target lacks (session 5).
 - `diagnostics.{h,cpp}`: the context diagnostic handler, which appends to the response's
   diagnostics (respecting LLVM's remark filters) and keeps error diagnostics from exiting.
 - `handlers/{info,targets,optimize,compile}.cpp`: one file per request kind.
 - `main.cpp`: process setup (stdout protection, SIGPIPE, fatal-error handler, target
   initialization, `cl::opt` parsing).
-- `bench.{h,cpp}`: session 1's skeleton, kept as the `-coop-bench=N` mode so builds stay
-  comparable until `Compile` exists; then a client-side script replaces it (session 5).
+- `scripts/bench.py` (session 5) replaced session 1's in-process `-coop-bench` mode: it times
+  `Compile` requests through the protocol.
 - LLVM builds with `-fno-rtti` and `coop` must match; use `llvm::Error`/`Expected` instead of
   exceptions (`-fno-exceptions`).
 
@@ -150,9 +150,8 @@ Session 5 adds the files not yet written.
 
 **[`docs/protocol.md`](docs/protocol.md) is the authoritative spec** (since session 2) for the
 transport, exit statuses, encoding, framing, responses, diagnostics, error codes, versioning, and
-every implemented request kind. The encoding and message sections below are the original draft,
-kept for history; the request kind not yet in the spec (5) is still a draft here, and the session
-that implements it moves it into the spec.
+every request kind (all five since session 5). The encoding and message sections below are the
+original draft, kept for history.
 
 ### Encoding (superseded by `docs/protocol.md`)
 
@@ -179,7 +178,7 @@ Error codes (draft): malformed request, unknown request kind, invalid module (pa
 link failure, verification failure, unknown/unsupported target, invalid target spec (CPU/features),
 data-layout/triple mismatch, invalid pass pipeline, codegen failure.
 
-### Request kinds (draft for kind 5; 1–4 are superseded by `docs/protocol.md`)
+### Request kinds (superseded by `docs/protocol.md`)
 
 Common structures:
 
@@ -213,7 +212,9 @@ modules     = list<bytes> (primary first), bool link_only_needed
    - Without a target spec, the pipeline runs with the module's triple if it has one (so TTI is
      accurate), else with no `TargetMachine`.
 5. **`Compile`** (`modules`, `target_spec`, `option<optimize_options>`, `codegen_options`) →
-   `bytes output`.
+   `bytes output`. (Superseded by the spec since session 5, which made the section options
+   `option<bool>`s, left out float ABI, emulated TLS, and exception model, and takes models and
+   the ABI from module flags when the request leaves them open.)
    - The optional optimize step avoids shipping bitcode back and forth when a client wants both
      (the protocol is stateless, so separate requests would resend the module).
    - `codegen_options` = `u8 output_kind` (object, assembly), `u8 opt_level` (none, less, default,
@@ -296,6 +297,9 @@ Notes:
     builds it (plain code, not LTO, baseline ISA) into the musl prefix, and coop links its
     `lib/mimalloc.o` as an ordinary object, so its `malloc`/`free`/... replace musl's. Measured
     in session 1: musl + mimalloc is 13–27% faster than plain musl and 5–6% faster than glibc.
+    `build-llvm.sh` patches mimalloc's smallest block size from 8 to 16 bytes (session 5), so
+    every allocation is 16-byte aligned, as with glibc and musl: clang assumes as much of
+    `operator new`, and the `hardened` build's UBSan trapped on `new T[0]` otherwise.
   - Toolchain (works, session 1): the host's clang 23/`lld`/`llvm-ar` with
     `--target=<arch>-alpine-linux-musl --sysroot=<sysroot>` (`cmake/musl-toolchain.cmake`), where
     the sysroot is the pinned Alpine minirootfs plus `musl-dev`, `g++`, and `linux-headers`,
@@ -501,17 +505,17 @@ Each session should end with everything committed, building, and its tests passi
       bad pipeline text, internalize + dead-code elimination, inlining at `O2`, text round trip;
       invalid `bool`s and enums in requests (the first such fields).
 
-### Session 5: `Compile` — `todo`
-- [ ] Codegen to object/assembly with reloc/code models, opt levels, function/data sections, and
+### Session 5: `Compile` — `done`
+- [x] Codegen to object/assembly with reloc/code models, opt levels, function/data sections, and
       the optional integrated optimize step (`readOptimizeOptions` and `optimize` in
       `src/optimize.cpp`; `readModules`, `loadModules`, and `reconcileWithTarget` in
       `src/modules.cpp`). Without a triple in the spec or the module, `Compile` should fail with
       `invalid_target_spec`, as `Optimize` does for a spec without a triple.
-- [ ] Turn codegen error diagnostics (e.g., bad inline asm) into error responses.
-- [ ] Tests across x86_64, aarch64, riscv64, and wasm32: object formats, symbols in assembly,
+- [x] Turn codegen error diagnostics (e.g., bad inline asm) into error responses.
+- [x] Tests across x86_64, aarch64, riscv64, and wasm32: object formats, symbols in assembly,
       reloc-model effects, codegen errors; a crash (fatal error) is reported as a crash by the
       harness.
-- [ ] Replace `-coop-bench` (`src/bench.cpp`) with a script that benchmarks through the protocol
+- [x] Replace `-coop-bench` (`src/bench.cpp`) with a script that benchmarks through the protocol
       (e.g., `scripts/bench.py`, timing `Compile` with `default<O2>` on
       `.llvm/bench/ScalarEvolution.bc`), and check it reproduces session 1's numbers.
 
@@ -544,6 +548,9 @@ Each session should end with everything committed, building, and its tests passi
 ### Backlog (unscheduled ideas)
 - Optimization remarks returned in responses; pass timing/statistics.
 - Several outputs from one `Compile` (e.g., object + assembly).
+- More `codegen_options` when a client needs them: float ABI, exception model, emulated TLS, split
+  DWARF, stack-size sections, `-mtune`-style tuning CPU. Until then, LLVM's defaults for the
+  triple apply (plus module flags and function attributes, which cover much of this).
 - Parallel codegen by module splitting inside one request (conflicts with single-threading; probably
   better done by the client).
 - Bitcode/IR utilities: disassemble bitcode to text, strip debug info.
@@ -685,3 +692,51 @@ Each session should end with everything committed, building, and its tests passi
     module, 9 failed an assertion in the reader on the `test` build (the rest gave
     `invalid_module` or parsed). The spec says so; this is LLVM's problem, within the "trusted
     client" non-goal.
+
+- **2026-11-28 (session 5)**: `Compile` (5), specified in `docs/protocol.md` and handled by
+  `src/handlers/compile.cpp`, with target-machine setup shared with `Optimize` in
+  `src/target.cpp`; `scripts/bench.py` replaced `-coop-bench`. 127 end-to-end tests pass against
+  `dev`, `test`, `release`, and `hardened`. Decisions and findings:
+  - `codegen_options`: output kind, codegen optimization level, relocation and code models (0
+    means the default), and `option<bool>` function and data sections (data sections default to
+    the triple's, which is on for Wasm and XCOFF). No float ABI, exception model, or emulated-TLS
+    options yet (backlog): the triple, module flags, and function attributes cover them for now.
+  - The `TargetMachine` follows LLVM's LTO for what a request leaves open: relocation model from
+    the `"PIC Level"` flag, code model from `"Code Model"`, ABI from `"target-abi"`, and the
+    large-data threshold; and clang/llc for `TargetOptions` that differ from the struct's
+    defaults (`UseInitArray`, which musl needs; the triple's emulated-TLS, TLSDESC, and
+    data-section defaults; verbose assembly). `Optimize` uses the same setup.
+  - LLVM reports a fatal error (or asserts) for code models a target lacks, so `coop` checks
+    them first and answers `unsupported` (as for ROPI/RWPI outside ARM and non-PIC on AIX). The
+    rules come from each target's `TargetMachine.cpp` and from a sweep of 4,902 combinations
+    (42 architectures plus 15 OS-specific triples, every relocation and code model, both output
+    kinds) on the `test` build, which also found the assertions for i386 + large and 32-bit
+    PowerPC ELF + medium/large. Afterwards, no combination crashed on `test` or `hardened`
+    except for IR the target can't select regardless of the models (thread-locals on AArch64's
+    large model, on NVPTX, and on z/OS with PIC; addrspace-0 globals on AMDGPU and R600).
+  - Codegen error diagnostics become `codegen_failure` (inline-asm constraints, the integrated
+    assembler's errors, e.g. "4 byte unchecked GOT load/store relocation is not supported in
+    LP64"); `Cannot select` is a fatal error, so a crash, which the tests check. MC errors that
+    precede code generation (NVPTX and XCore have no object writers) go into the response's
+    diagnostics through a handler on the `MCContext` instead of to stderr. The codegen verifier
+    is off: modules are verified on input and after a pipeline already.
+  - The `hardened` build trapped (UBSan alignment check) in RISC-V's and PowerPC's
+    DetectDeadLanes for a function without virtual registers: `new VRegInfo[0]`, for which
+    clang assumes 16-byte alignment because `sizeof(VRegInfo)` is 16, got an 8-byte block from
+    mimalloc, whose smallest blocks are 8 bytes. `test` (glibc) can't see this. `build-llvm.sh`
+    now patches mimalloc's minimal block size to 16 bytes (as its memory-tagging builds have
+    it), making every allocation 16-byte aligned as with glibc and musl; this cost nothing
+    measurable. Rebuilt `.llvm/release` (4.8 min) and `.llvm/hardened` (7.0 min) with it.
+  - Benchmark via the protocol (`scripts/bench.py`, which includes Python's startup;
+    hyperfine, 5 runs, idle machine), three `Compile` requests of `ScalarEvolution.bc` with
+    `default<O2>` to an AArch64 object, and 300 requests of a tiny module:
+
+    | build | 3 × large | peak RSS | 300 × tiny |
+    |---|---|---|---|
+    | `dev` (Fedora's `libLLVM`) | 8.28 s | 446 MiB | 0.83 s |
+    | `release` | 9.09 s | 469 MiB | 0.85 s |
+    | `hardened` | 24.9 s | 500 MiB | 1.64 s |
+
+    This reproduces session 1's numbers (8.1, 9.1, and 24.8 s; 0.77, 0.78, and 1.56 s for the
+    tiny module, which the in-process benchmark measured without Python and the protocol).
+    `coop` links took 1:37 (3.8 GB) for `release` and 2:09 (5.1 GB) for `hardened`.

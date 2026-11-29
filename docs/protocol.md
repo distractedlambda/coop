@@ -396,9 +396,9 @@ does):
 
 - `output_kind` chooses an object file in the triple's object format (ELF, MachO, COFF, Wasm,
   ...) or assembly in the target's syntax, as LLVM prints it with comments (as clang's `-S`
-  output has them). A target that can't emit the requested kind is `unsupported`; e.g., NVPTX
-  emits only assembly (PTX). LLVM's command-line options that change assembly apply, e.g.,
-  `-x86-asm-syntax=intel`.
+  output has them). A target that can't emit the requested kind is `unsupported`; in LLVM 23,
+  NVPTX and XCore emit only assembly (PTX, for NVPTX). LLVM's command-line options that change
+  assembly apply, e.g., `-x86-asm-syntax=intel`.
 - `opt_level` is the code generator's optimization level (as in llc's `-O0` to `-O3`); it's
   independent of the optimization pipeline's.
 - `function_sections` and `data_sections` put every function and every global variable in a

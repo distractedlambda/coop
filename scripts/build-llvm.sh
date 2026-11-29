@@ -239,6 +239,17 @@ if [[ "$libc" == musl ]]; then
   fetch "https://github.com/microsoft/mimalloc/archive/refs/tags/v$MIMALLOC_VERSION.tar.gz" \
     "$mimalloc_tarball" "$MIMALLOC_SHA256"
   extract "$mimalloc_tarball" "mimalloc-$MIMALLOC_VERSION"
+  # mimalloc's smallest blocks are 8 bytes, so allocations of up to 8 bytes are only 8-byte
+  # aligned. But clang assumes (and UBSan checks) that `new T[n]` is aligned to
+  # __STDCPP_DEFAULT_NEW_ALIGNMENT__ (16) if sizeof(T) >= 16, even for n == 0, which made the
+  # hardened coop trap in LLVM's DetectDeadLanes pass (`new VRegInfo[0]` for a function without
+  # virtual registers). glibc's and musl's mallocs return 16-byte-aligned memory for every size,
+  # and so does mimalloc with 16-byte smallest blocks, as in its builds for memory tagging.
+  page_queue="$work_dir/src/mimalloc-$MIMALLOC_VERSION/src/alloc/page-queue.c"
+  sed -i 's|^  #define MI_MIN_BLOCK_WSIZE  1$|  #define MI_MIN_BLOCK_WSIZE  2  // coop: see build-llvm.sh|' \
+    "$page_queue"
+  grep -q '#define MI_MIN_BLOCK_WSIZE  2  // coop' "$page_queue" ||
+    { echo "can't patch mimalloc's minimal block size in $page_queue" >&2; exit 1; }
   mimalloc_build="$work_dir/build-$name-mimalloc"
   rm -rf "$mimalloc_build"
   # Plain (non-LTO) code: overriding malloc from inside an LTO unit invites trouble with the

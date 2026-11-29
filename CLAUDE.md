@@ -41,6 +41,8 @@ measurements) and commit it with the work.
   `tests/` (Python 3.10+, standard library only) against that preset's `coop`; or run
   `COOP=<path> python3 -m unittest discover -s tests` directly. Run it against `test` (UBSan,
   assertions) before committing, and against `release`/`hardened` when touching the build.
+- `scripts/bench.py` benchmarks a build through the protocol (timing `Compile` requests); run it
+  under `hyperfine` to compare builds.
 
 ## C++ conventions
 

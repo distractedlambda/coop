@@ -6,6 +6,7 @@ from coop_client import (
     CodeModel, CoopCrash, CoopError, Encoder, ErrorCode, OptLevel, OutputKind, RelocModel,
     RequestKind, Severity, compile_body, encode_modules, encode_target_spec)
 from harness import CoopTestCase
+from test_targets import ARCHES
 
 X86_64 = {"triple": "x86_64-unknown-linux-gnu"}
 ASM = OutputKind.ASSEMBLY
@@ -140,6 +141,27 @@ class OutputTest(CoopTestCase):
                     [ARITH], target={"triple": triple}, output_kind=ASM).result
                 for fragment in fragments:
                     self.assertIn(fragment, out)
+
+    def test_every_arch(self):
+        # An empty function has no virtual registers, which once tripped an alignment check in the
+        # hardened build (see build-llvm.sh).
+        empty = "define void @empty() {\n  ret void\n}\n"
+        for arch in ARCHES:
+            for kind in OutputKind:
+                with self.subTest(arch=arch, kind=kind.name):
+                    try:
+                        out = self.coop.compile(
+                            [empty, ARITH], target={"triple": arch}, output_kind=kind).result
+                    except CoopError as e:
+                        # Only NVPTX and XCore lack object writers.
+                        self.assertEqual(e.code, ErrorCode.UNSUPPORTED)
+                        self.assertIn(arch, ("nvptx", "nvptx64", "xcore"))
+                        self.assertEqual(kind, OutputKind.OBJECT)
+                        continue
+                    self.assertTrue(out)
+                    if kind == ASM:
+                        self.assertIn("empty", out)
+                        self.assertIn("arith", out)
 
     def test_object_has_symbols(self):
         obj = self.coop.compile([ARITH, ADDRESS], target=X86_64).result
