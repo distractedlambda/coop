@@ -488,7 +488,7 @@ because @tt{coop} keeps no state between requests).
   the request, in the order that it reported them.
 
   Strings that come from @tt{coop} are decoded from UTF-8
-  leniently, with @rhombus(Char"�") in place of invalid
+  leniently, with @rhombus(Char"\uFFFD") in place of invalid
   sequences, since some of them (such as symbol names in
   assembly) can contain arbitrary bytes from a module.
 }

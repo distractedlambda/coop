@@ -180,7 +180,7 @@ fun decode_target_description(d :: Decoder) :~ TargetDescription:
     d.list(decode_feature))
 
 fun text(b :: Bytes) :~ String:
-  b.utf8_string(Char"�")
+  b.utf8_string(Char"\uFFFD")
 
 // Decodes a response; returns the result and the diagnostics for an ok
 // response, and throws `ErrorResponse` for an error response.

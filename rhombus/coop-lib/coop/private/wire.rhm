@@ -104,7 +104,7 @@ class Decoder(private data :: Bytes, private mutable offset :: Nat):
 
   // Lenient, as the spec recommends.
   method string() :~ String:
-    bytes().utf8_string(Char"�")
+    bytes().utf8_string(Char"\uFFFD")
 
   method list(decode_item :: Function.of_arity(1)) :~ List:
     for List (i in 0..u32()):
