@@ -279,9 +279,9 @@ object_format = 0 unknown | 1 COFF | 2 DXContainer | 3 ELF | 4 GOFF | 5 MachO | 
 The resolved target must have a code generator (`has_target_machine`), or the error is
 `unsupported`. The `data_layout` depends only on the triple for nearly every target, and is what
 a client puts in a module it generates for that triple; anything else about the sizes and
-alignments of types follows from it. The `cpu` is the spec's (or, for an alias, the CPU it stands
-for), the host's for `native`, or, for an empty one, whatever name the target gives its default
-(often `generic`, sometimes empty). `enabled_features` covers everything the CPU and the feature
+alignments of types follows from it. The `cpu` is the spec's, or the host's for `native` (in
+either case, for an alias, the CPU it stands for: e.g., `apple-a14` for an `apple-m1` host), or,
+for an empty one, whatever name the target gives its default (often `generic`, sometimes empty). `enabled_features` covers everything the CPU and the feature
 string turned on, including features that only describe the triple (e.g., x86-64's `64bit-mode`)
 or tune scheduling.
 

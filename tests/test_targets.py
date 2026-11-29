@@ -175,7 +175,9 @@ class DescribeTargetTest(CoopTestCase):
         if default["triple"].split("-")[0] != info["process_triple"].split("-")[0]:
             self.skipTest("the default target triple isn't for the host's architecture")
         d = self.coop.describe_target(cpu="native")
-        self.assertEqual(d["cpu"], info["host_cpu"])
+        # Not necessarily the host CPU's name itself, which can be an alias (e.g., Apple's
+        # "apple-m1" for "apple-a14").
+        self.assertEqual(d["cpu"], self.coop.describe_target(cpu=info["host_cpu"])["cpu"])
         known = {f["name"] for f in d["features"]}
         enabled = set(d["enabled_features"])
         for feature in info["host_features"]:
@@ -190,6 +192,8 @@ class DescribeTargetTest(CoopTestCase):
 
     def test_native_needs_the_host_arch(self):
         host_arch = self.coop.info()["process_triple"].split("-")[0]
+        # Apple's triples spell AArch64 "arm64", which LLVM treats as the same architecture.
+        host_arch = {"arm64": "aarch64"}.get(host_arch, host_arch)
         for triple in ("x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu",
                        "wasm32-unknown-unknown"):
             if triple.split("-")[0] == host_arch:

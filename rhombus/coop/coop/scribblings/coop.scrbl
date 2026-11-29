@@ -466,13 +466,14 @@ because @tt{coop} keeps no state between requests).
   alignments of types follow); the size of a pointer in
   address space 0, in bits; whether the target is
   little-endian; the CPU that the target settled on (the
-  spec's, the CPU that an alias stands for, the host's for
-  @rhombus("native"), or, for an empty CPU, whatever name
-  the target gives its default, which can itself be empty);
-  the names of the features that are on, sorted (including
-  those that only describe the triple or tune scheduling);
-  and the names of all of the target's CPUs (not aliases)
-  and all of its features, both sorted.
+  spec's or, for @rhombus("native"), the host's, or the CPU
+  that either one stands for if it is an alias; or, for an
+  empty CPU, whatever name the target gives its default,
+  which can itself be empty); the names of the features that
+  are on, sorted (including those that only describe the
+  triple or tune scheduling); and the names of all of the
+  target's CPUs (not aliases) and all of its features, both
+  sorted.
 }
 
 @doc(
