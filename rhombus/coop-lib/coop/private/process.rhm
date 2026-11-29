@@ -1,0 +1,477 @@
+#lang rhombus/static
+
+// `coop` processes and their requests.
+
+import:
+  lib("racket/base.rkt") as rkt
+  rhombus/custodian open
+  rhombus/envvar
+  rhombus/subprocess
+  rhombus/thread open
+  "types.rhm" open
+  "wire.rhm" open
+
+export:
+  Process
+
+// How many bytes of a process's stderr to keep for crash reports.
+def stderr_tail_size = 65536
+
+// How many of those to put in a `Crash`'s message.
+def message_tail_size = 4096
+
+// Request kinds.
+def kind_info = 1
+def kind_list_targets = 2
+def kind_describe_target = 3
+def kind_optimize = 4
+def kind_compile = 5
+
+//==============================================================================
+// The end of a process's stderr, which a thread keeps up to date.
+class Tail(mutable bytes :: Bytes)
+
+fun drain(err :: Port.Input, tail :: Tail, echo :: maybe(Port.Output)):
+  let buffer = Bytes.make(4096)
+  recur loop():
+    match err.read_bytes_to(buffer, ~wait: #'some)
+    | n :: Nat:
+        let chunk = buffer.subbytes(0, n)
+        match echo
+        | echo :: Port.Output:
+            echo.write_bytes(chunk)
+            echo.flush()
+        | ~else:
+            #void
+        let all = tail.bytes ++ chunk
+        tail.bytes := (if all.length() > stderr_tail_size
+                       | all.subbytes(all.length() - stderr_tail_size,
+                                      all.length())
+                       | all)
+        loop()
+    | ~else:
+        #void
+
+//==============================================================================
+// A running `coop` subprocess.
+class Running(
+  subp :: subprocess.Subprocess,
+  custodian :: Custodian,
+  drainer :: Thread,
+  tail :: Tail)
+
+// Closes the process's stdin, waits for it to exit and for its stderr to end,
+// and returns its exit status.
+fun finish(r :: Running) :~ Int:
+  // Closing flushes, which fails if the process is gone.
+  try:
+    r.subp.in.close()
+    ~catch _ :: Exn.Fail:
+      #void
+  let status = r.subp.wait()
+  r.drainer.wait()
+  r.custodian.shutdown_all()
+  status
+
+// Whether a line of stderr is a frame of one of LLVM's stack traces.
+def stack_frame_rx = rkt.pregexp("^\\s*#[0-9]+ 0x")
+
+fun is_stack_frame(line :: String) :~ Boolean:
+  rkt.#{regexp-match?}(stack_frame_rx, line)
+
+// Returns a response body, or `#false` if stdout ended first.
+fun read_frame(out :: Port.Input) :~ maybe(Bytes):
+  match out.read_bytes(4)
+  | header :: Bytes when header.length() == 4:
+      let n = rkt.#{integer-bytes->integer}(header, #false, #false)
+      match out.read_bytes(n)
+      | body :: Bytes when body.length() == n:
+          body
+      | ~else:
+          #false
+  | ~else:
+      #false
+
+//==============================================================================
+// Locating the executable.
+
+fun locate(executable :: maybe(PathString), hardened :: Boolean) :~ Path:
+  let name = if hardened | "coop-hardened" | "coop"
+  let var = if hardened | "COOP_HARDENED" | "COOP"
+  let given :: maybe(PathString) = executable || envvar.getenv(var)
+  match given
+  | given :: PathString:
+      let path = Path(given)
+      if path.parent() == #'relative
+      | subprocess.find_executable_path(path)
+          || throw_failure("coop: cannot find `" +& path +& "` on PATH")
+      | path.to_absolute_path()
+  | ~else:
+      subprocess.find_executable_path(name)
+        || throw_failure(
+          "coop: cannot find `" ++ name ++ "` on PATH, and " ++ var
+            ++ " is not set")
+
+//==============================================================================
+// Encoding requests and decoding responses.
+
+fun features_string(features :: String || List.of(String)) :~ String:
+  match features
+  | s :: String: s
+  | l :: List: String.join(l, ",")
+
+fun encode_target_spec(
+  e :: Encoder,
+  triple :: maybe(String),
+  cpu :: String,
+  features :: String || List.of(String),
+):
+  e.option(triple, e.string(_))
+  e.string(cpu)
+  e.string(features_string(features))
+
+fun encode_modules(
+  who :: Symbol,
+  e :: Encoder,
+  modules :: Bytes || String || List.of(Bytes || String),
+  link_only_needed :: Boolean,
+):
+  let modules :~ List = if modules is_a List | modules | [modules]
+  when modules.length() == 0
+  | error(~who: who, "no modules")
+  e.list(modules, e.string(_))
+  e.bool(link_only_needed)
+
+fun encode_optimize_options(
+  e :: Encoder,
+  pipeline :: String,
+  preserve :: maybe(List.of(String || Bytes)),
+  loop_interleaving,
+  loop_unrolling,
+  merge_functions,
+  inliner_threshold :: maybe(Int),
+):
+  e.string(pipeline)
+  e.option(preserve, fun (names): e.list(names, e.string(_)))
+  for (flag in [loop_interleaving, loop_unrolling, merge_functions]):
+    e.option(flag, e.bool(_), ~absent: #'default)
+  e.option(inliner_threshold, e.i32(_))
+
+fun decode_diagnostic(d :: Decoder) :~ Diagnostic:
+  let severity = byte_enum(#'severity, d.u8())
+  Diagnostic(severity, d.string())
+
+fun decode_info(d :: Decoder) :~ Info:
+  Info(
+    d.u32(), d.string(), d.string(), d.string(), d.string(), d.string(),
+    d.list(Decoder.string))
+
+fun decode_target(d :: Decoder) :~ Target:
+  Target(d.string(), d.string(), d.bool())
+
+fun decode_feature(d :: Decoder) :~ Feature:
+  Feature(d.string(), d.string())
+
+fun decode_target_description(d :: Decoder) :~ TargetDescription:
+  let triple = d.string()
+  let target_name = d.string()
+  let object_format = byte_enum(#'object_format, d.u8())
+  TargetDescription(
+    triple, target_name, object_format, d.string(), d.u32(), d.bool(),
+    d.string(), d.list(Decoder.string), d.list(Decoder.string),
+    d.list(decode_feature))
+
+fun text(b :: Bytes) :~ String:
+  b.utf8_string(Char"�")
+
+// Decodes a response; returns the result and the diagnostics for an ok
+// response, and throws `ErrorResponse` for an error response.
+fun decode_response(body :: Bytes, decode_result :: Function.of_arity(1)):
+  let d = Decoder(body)
+  let status = d.u8()
+  let diagnostics = d.list(decode_diagnostic)
+  match status
+  | 0:
+      let result = decode_result(d)
+      d.finish()
+      values(result, diagnostics)
+  | 1:
+      let code = byte_enum(#'error_code, d.u8())
+      let message = d.string()
+      d.finish()
+      throw ErrorResponse(
+        "coop: " +& code +& ": " ++ message,
+        Continuation.Marks.current(),
+        code,
+        message,
+        diagnostics)
+  | _:
+      throw_failure("coop: malformed response: invalid status " +& status)
+
+//==============================================================================
+class Process(executable :: Path,
+              args :: List.of(String),
+              private echo :: maybe(Port.Output)):
+  implements Closeable
+
+  private field running :: maybe(Running) = #false
+  private field closed :: Boolean = #false
+  private field lock :: Semaphore = Semaphore(1)
+
+  constructor(
+    ~executable: executable :: maybe(PathString) = #false,
+    ~hardened: hardened :: Any.to_boolean = #false,
+    ~args: args :: List.of(StringNoNull) = [],
+    ~stderr: echo :: maybe(Port.Output) = #false,
+  ):
+    when executable && hardened
+    | error(~who: #'Process, "both `~executable` and `~hardened` given")
+    let p = super(locate(executable, hardened), args, echo)
+    p.with_lock(fun (): p.start())
+    p
+
+  property pid :: maybe(Nat):
+    match running
+    | r :: Running: r.subp.pid
+    | ~else: #false
+
+  //----------------------------------------------------------------------------
+  // Lifecycle.
+
+  private method with_lock(thunk :: Function.of_arity(0)):
+    try:
+      ~initially:
+        lock.wait()
+      thunk()
+      ~finally:
+        lock.post()
+
+  // Starts a process and checks its protocol version.
+  private method start() :~ Running:
+    let custodian = Custodian()
+    let r :~ Running:
+      try:
+        parameterize { Custodian.current: custodian,
+                       subprocess.current_custodian_mode: #'kill }:
+          let subp = subprocess.run(
+            executable,
+            ~in: #'pipe, ~out: #'pipe, ~err: #'pipe, ~group: #'new,
+            & args)
+          let tail = Tail(#"")
+          Running(subp, custodian, thread: drain(subp.err, tail, echo), tail)
+        ~catch exn :: Exn.Fail:
+          custodian.shutdown_all()
+          throw_failure(
+            "coop: cannot run `" +& executable +& "`: " ++ exn.message)
+    let d = Decoder(exchange(r, Bytes.make(1, kind_info)))
+    let version:
+      try:
+        let status = d.u8()
+        d.list(decode_diagnostic)
+        // `Info` is frozen up to here (see "Versioning" in the spec).
+        status == 0 && d.u32()
+        ~catch exn :: Exn.Fail:
+          r.custodian.shutdown_all()
+          throw exn
+    unless version == protocol_version
+    | r.custodian.shutdown_all()
+      throw_failure(
+        if version
+        | "coop: `" +& executable +& "` speaks protocol version " +& version
+            +& ", but this library speaks version " +& protocol_version
+        | "coop: `" +& executable +& "` answered `Info` with an error")
+    running := r
+    r
+
+  // Sends a request body and returns the response body, or throws `Crash` if
+  // the process ends first.
+  private method exchange(r :: Running, body :: Bytes) :~ Bytes:
+    when body.length() > 0xFFFFFFFF
+    | throw_failure("coop: a request is too large for a frame")
+    let sent:
+      try:
+        r.subp.in.write_bytes(
+          rkt.#{integer->integer-bytes}(body.length(), 4, #false, #false))
+        r.subp.in.write_bytes(body)
+        r.subp.in.flush()
+        #true
+        ~catch _ :: Exn.Fail:
+          #false
+    (sent && read_frame(r.subp.out)) || crashed(r)
+
+  private method crashed(r :: Running) :: Never:
+    running := #false
+    let status = finish(r)
+    let tail = text(r.tail.bytes)
+    // LLVM's stack traces bury the message that precedes them, so the
+    // exception's message leaves out their frames.
+    let summary = String.join(
+      for List (line in tail.split("\n")):
+        skip_when is_stack_frame(line)
+        line,
+      "\n")
+    let message_tail:
+      if summary.length() > message_tail_size
+      | "..." ++ summary.substring(summary.length() - message_tail_size,
+                                   summary.length())
+      | summary
+    throw Crash(
+      "coop: the process died (exit status " +& status
+        +& ") during a request; its stderr ends with:\n" ++ message_tail,
+      Continuation.Marks.current(),
+      status,
+      tail)
+
+  // Sends a request and decodes its response with `decode_result`; returns the
+  // result and the diagnostics. Starts a process first if needed.
+  private method request(body :: Bytes, decode_result :: Function.of_arity(1)):
+    with_lock(
+      fun ():
+        when closed
+        | throw_failure("coop: the process is closed")
+        let r :~ Running = running || start()
+        let mutable complete = #false
+        let response:
+          try:
+            let response = exchange(r, body)
+            complete := #true
+            response
+            ~finally:
+              // An escape (e.g., a break) mid-exchange leaves the stream out of
+              // sync, so the process can't be used any more.
+              when !complete && running === r
+              | running := #false
+                r.custodian.shutdown_all()
+        decode_response(response, decode_result))
+
+  override method close():
+    with_lock(
+      fun ():
+        closed := #true
+        match running
+        | r :: Running:
+            running := #false
+            finish(r)
+        | ~else:
+            #void)
+    #void
+
+  method kill() :: Void:
+    match running
+    | r :: Running:
+        // If a request is in flight, it will see the process end and throw
+        // `Crash`; otherwise, the next request starts a new process.
+        if lock.poll()
+        | try:
+            when running === r
+            | running := #false
+              r.custodian.shutdown_all()
+            ~finally:
+              lock.post()
+        | r.subp.kill()
+    | ~else:
+        #void
+
+  //----------------------------------------------------------------------------
+  // Requests.
+
+  method info() :: Info:
+    let (info, _) = request(Bytes.make(1, kind_info), decode_info)
+    info
+
+  method targets() :: List.of(Target):
+    let (targets, _):
+      request(Bytes.make(1, kind_list_targets),
+              fun (d :: Decoder): d.list(decode_target))
+    targets
+
+  method describe_target(
+    ~triple: triple :: maybe(String) = #false,
+    ~cpu: cpu :: String = "",
+    ~features: features :: String || List.of(String) = "",
+  ) :: TargetDescription:
+    let e = Encoder()
+    e.u8(kind_describe_target)
+    encode_target_spec(e, triple, cpu, features)
+    let (description, _) = request(e.build(), decode_target_description)
+    description
+
+  method optimize(
+    modules :: Bytes || String || List.of(Bytes || String),
+    ~link_only_needed: link_only_needed :: Any.to_boolean = #false,
+    ~triple: triple :: maybe(String) = #false,
+    ~cpu: cpu :: String = "",
+    ~features: features :: String || List.of(String) = "",
+    ~pipeline: pipeline :: String = "",
+    ~preserve: preserve :: maybe(List.of(String || Bytes)) = #false,
+    ~loop_interleaving: loop_interleaving :: Boolean || matching(#'default)
+                          = #'default,
+    ~loop_unrolling: loop_unrolling :: Boolean || matching(#'default)
+                       = #'default,
+    ~merge_functions: merge_functions :: Boolean || matching(#'default)
+                        = #'default,
+    ~inliner_threshold: inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF))
+                          = #false,
+    ~output: output :: Any.of(#'bitcode, #'text) = #'bitcode,
+  ) :: Optimized:
+    let e = Encoder()
+    e.u8(kind_optimize)
+    encode_modules(#'#{Process.optimize}, e, modules, link_only_needed)
+    let has_target = triple || cpu != "" || features_string(features) != ""
+    e.option(
+      has_target,
+      fun (_): encode_target_spec(e, triple, cpu, features))
+    encode_optimize_options(
+      e, pipeline, preserve, loop_interleaving, loop_unrolling,
+      merge_functions, inliner_threshold)
+    e.u8(if output == #'bitcode | 0 | 1)
+    let (module :~ Bytes, diagnostics) = request(e.build(), Decoder.bytes)
+    Optimized(if output == #'bitcode | module | text(module), diagnostics)
+
+  method compile(
+    modules :: Bytes || String || List.of(Bytes || String),
+    ~link_only_needed: link_only_needed :: Any.to_boolean = #false,
+    ~triple: triple :: maybe(String) = #false,
+    ~cpu: cpu :: String = "",
+    ~features: features :: String || List.of(String) = "",
+    ~pipeline: pipeline :: maybe(String) = #false,
+    ~preserve: preserve :: maybe(List.of(String || Bytes)) = #false,
+    ~loop_interleaving: loop_interleaving :: Boolean || matching(#'default)
+                          = #'default,
+    ~loop_unrolling: loop_unrolling :: Boolean || matching(#'default)
+                       = #'default,
+    ~merge_functions: merge_functions :: Boolean || matching(#'default)
+                        = #'default,
+    ~inliner_threshold: inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF))
+                          = #false,
+    ~output: output :: Any.of(#'object, #'assembly) = #'object,
+    ~opt_level: opt_level :: OptLevel = #'default,
+    ~reloc_model: reloc_model :: maybe(RelocModel) = #false,
+    ~code_model: code_model :: maybe(CodeModel) = #false,
+    ~function_sections: function_sections :: Boolean || matching(#'default)
+                          = #'default,
+    ~data_sections: data_sections :: Boolean || matching(#'default)
+                      = #'default,
+  ) :: Compiled:
+    let e = Encoder()
+    e.u8(kind_compile)
+    encode_modules(#'#{Process.compile}, e, modules, link_only_needed)
+    encode_target_spec(e, triple, cpu, features)
+    let optimizes = (pipeline || preserve || inliner_threshold
+                       || loop_interleaving != #'default
+                       || loop_unrolling != #'default
+                       || merge_functions != #'default)
+    e.option(
+      optimizes,
+      fun (_):
+        encode_optimize_options(
+          e, pipeline || "", preserve, loop_interleaving, loop_unrolling,
+          merge_functions, inliner_threshold))
+    e.u8(if output == #'object | 0 | 1)
+    e.u8(enum_byte(#'opt_level, opt_level))
+    e.u8(if reloc_model | enum_byte(#'reloc_model, reloc_model) | 0)
+    e.u8(if code_model | enum_byte(#'code_model, code_model) | 0)
+    e.option(function_sections, e.bool(_), ~absent: #'default)
+    e.option(data_sections, e.bool(_), ~absent: #'default)
+    let (out :~ Bytes, diagnostics) = request(e.build(), Decoder.bytes)
+    Compiled(if output == #'object | out | text(out), diagnostics)

@@ -1,0 +1,122 @@
+#lang rhombus
+
+// `Optimize`.
+
+import:
+  coop
+  "common.rhm" open
+
+def p = coop.Process()
+
+fun opt_text(modules, & options, ~& kw_options) :: String:
+  p.optimize(modules, ~output: #'text, & options, ~& kw_options).module
+
+//==============================================================================
+// Output formats
+
+block:
+  let bitcode = p.optimize(arith).module
+  let text = p.optimize(arith, ~output: #'text).module
+  check:
+    bitcode is_a Bytes ~is #true
+    starts_with(bitcode, #"BC\xC0\xDE") ~is #true
+    text is_a String ~is #true
+    text.contains("define i32 @arith") ~is #true
+    // Bitcode goes back in, and a single module needn't be in a list.
+    opt_text(bitcode) ~is text
+    opt_text([bitcode]) ~is text
+
+//==============================================================================
+// Pipelines and tuning options
+
+check:
+  opt_text([calls_helper, helper], ~pipeline: "default<O2>").contains("call")
+  ~is #false
+
+check:
+  opt_text(
+    [calls_helper, helper],
+    ~pipeline: "default<O2>",
+    ~loop_interleaving: #false,
+    ~loop_unrolling: #false,
+    ~merge_functions: #true,
+    ~inliner_threshold: 0).contains("call")
+  ~is #true
+
+check:
+  error_code(fun (): p.optimize(arith, ~pipeline: "no-such-pass"))
+  ~is #'invalid_pipeline
+
+//==============================================================================
+// Linking, internalizing, and diagnostics
+
+block:
+  let linked = opt_text([calls_helper, helper])
+  let needed = opt_text([calls_helper, helper], ~link_only_needed: #true)
+  check:
+    linked.contains("define i32 @helper") ~is #true
+    linked.contains("define i32 @unused") ~is #true
+    needed.contains("define i32 @helper") ~is #true
+    needed.contains("@unused") ~is #false
+
+block:
+  let result = p.optimize(
+    [calls_helper, helper],
+    ~pipeline: "default<O2>",
+    ~preserve: ["main_fn", "missing"],
+    ~output: #'text)
+  check:
+    result.module.contains("@main_fn") ~is #true
+    result.module.contains("@unused") ~is #false
+    result.diagnostics.length() ~is 1
+    result.diagnostics[0].severity ~is #'warning
+    result.diagnostics[0].message.contains("missing") ~is #true
+
+check:
+  error_code(fun (): p.optimize([helper, helper]))
+  ~is #'link_failure
+
+block:
+  let e = (try:
+             p.optimize([helper, helper])
+             ~catch e :: coop.ErrorResponse: e)
+  check:
+    e is_a coop.Failure ~is #true
+    e.message.starts_with("coop: link_failure: ") ~is #true
+    e.response_message.contains("'helper'") ~is #true
+    e.diagnostics[0].severity ~is #'error
+
+check:
+  error_code(fun (): p.optimize("this is not IR"))
+  ~is #'invalid_module
+
+check:
+  p.optimize([])
+  ~throws "no modules"
+
+//==============================================================================
+// Targets
+
+// Without a target spec, a module without a triple has no target.
+check:
+  opt_text(arith).contains("target triple") ~is #false
+
+block:
+  let text = opt_text(arith, ~triple: aarch64)
+  check:
+    text.contains("target triple = \"" ++ aarch64 ++ "\"") ~is #true
+    text.contains("target datalayout") ~is #true
+
+check:
+  error_code(fun (): p.optimize(arith, ~cpu: "generic"))
+  ~is #'invalid_target_spec
+
+check:
+  error_code(
+    fun ():
+      p.optimize(
+        ir("target triple = \"" ++ x86_64 ++ "\""),
+        ~triple: aarch64))
+  ~is #'target_mismatch
+
+p.close()

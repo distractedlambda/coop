@@ -1,0 +1,113 @@
+#lang rhombus/static
+
+// The protocol's primitive encodings (see "Encoding" in `docs/protocol.md`).
+
+import:
+  lib("racket/base.rkt") as rkt
+  "types.rhm" open
+
+export:
+  Encoder
+  Decoder
+
+//==============================================================================
+// Builds a request body.
+class Encoder(private port :: Port.Output.String):
+  constructor():
+    super(Port.Output.open_bytes())
+
+  method u8(v :: Byte):
+    port.write_byte(v)
+
+  method u32(v :: Int.in(0, 0xFFFFFFFF)):
+    port.write_bytes(rkt.#{integer->integer-bytes}(v, 4, #false, #false))
+
+  method i32(v :: Int.in(-0x80000000, 0x7FFFFFFF)):
+    port.write_bytes(rkt.#{integer->integer-bytes}(v, 4, #true, #false))
+
+  method bool(v :: Boolean):
+    u8(if v | 1 | 0)
+
+  method bytes(v :: Bytes):
+    u32(v.length())
+    port.write_bytes(v)
+
+  method string(v :: ReadableString || Bytes):
+    bytes(
+      match v
+      | v :: Bytes: v
+      | v :: ReadableString: String.utf8_bytes(v))
+
+  method list(items :: List, encode_item :: Function.of_arity(1)):
+    u32(items.length())
+    for (item in items):
+      encode_item(item)
+
+  // `absent` (`#false` by default) is absent.
+  method option(v, encode_value :: Function.of_arity(1), ~absent: absent = #false):
+    if v == absent
+    | u8(0)
+    | u8(1)
+      encode_value(v)
+
+  method build() :~ Bytes:
+    port.get_bytes()
+
+//==============================================================================
+// Decodes a response body; every failure throws `Failure`.
+class Decoder(private data :: Bytes, private mutable offset :: Nat):
+  constructor(data :: Bytes):
+    super(data, 0)
+
+  private method need(n :: Nat, what :: String):
+    when n > data.length() - offset
+    | throw_failure(
+        "coop: malformed response: " ++ what ++ " at offset " +& offset
+          +& " needs " +& n +& " bytes, but " +& (data.length() - offset)
+          +& " remain")
+
+  method u8() :~ Byte:
+    need(1, "a u8")
+    let v = data[offset]
+    offset := offset + 1
+    v
+
+  private method integer(n :: Nat, signed :: Boolean, what :: String) :~ Int:
+    need(n, what)
+    let v = rkt.#{integer-bytes->integer}(
+      data, signed, #false, offset, offset + n)
+    offset := offset + n
+    v
+
+  method u32() :~ Nat:
+    integer(4, #false, "a u32")
+
+  method i32() :~ Int:
+    integer(4, #true, "an i32")
+
+  method bool() :~ Boolean:
+    match u8()
+    | 0: #false
+    | 1: #true
+    | v: throw_failure("coop: malformed response: invalid bool " +& v)
+
+  method bytes() :~ Bytes:
+    let n = u32()
+    need(n, "a byte string")
+    let v = data.subbytes(offset, offset + n).snapshot()
+    offset := offset + n
+    v
+
+  // Lenient, as the spec recommends.
+  method string() :~ String:
+    bytes().utf8_string(Char"�")
+
+  method list(decode_item :: Function.of_arity(1)) :~ List:
+    for List (i in 0..u32()):
+      decode_item(this)
+
+  method finish():
+    unless offset == data.length()
+    | throw_failure(
+        "coop: malformed response: " +& (data.length() - offset)
+          +& " bytes left over")

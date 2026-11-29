@@ -1,0 +1,89 @@
+#lang rhombus
+
+// `Info`, `ListTargets`, and `DescribeTarget`.
+
+import:
+  coop
+  "common.rhm" open
+
+def p = coop.Process()
+
+//==============================================================================
+// Info
+
+block:
+  let info = p.info()
+  // `+name`/`-name` items.
+  let signed = for all (f in info.host_features):
+    f.starts_with("+") || f.starts_with("-")
+  check:
+    info.protocol_version ~is coop.protocol_version
+    info.llvm_version.starts_with("23.") ~is #true
+    info.coop_version == "" ~is #false
+    info.default_target_triple == "" ~is #false
+    signed ~is #true
+
+//==============================================================================
+// ListTargets
+
+block:
+  let targets = p.targets()
+  let names = for Set (t in targets): t.name
+  check:
+    names.contains("x86-64") ~is #true
+    names.contains("aarch64") ~is #true
+    (for all (t in targets): t.has_target_machine) ~is #true
+    targets.map(fun (t): t.name) ~is targets.map(fun (t): t.name).sort()
+
+//==============================================================================
+// DescribeTarget
+
+block:
+  let d = p.describe_target(~triple: "x86_64-linux-gnu")
+  check:
+    d.triple ~is x86_64
+    d.target_name ~is "x86-64"
+    d.object_format ~is #'elf
+    d.data_layout.starts_with("e-m:e-") ~is #true
+    d.pointer_size ~is 64
+    d.little_endian ~is #true
+    d.cpus.contains("znver4") ~is #true
+    d.features.map(fun (f): f.name).contains("avx2") ~is #true
+
+block:
+  fun format(triple): p.describe_target(~triple: triple).object_format
+  check:
+    format("powerpc-ibm-aix") ~is #'xcoff
+    format("arm64-apple-macosx") ~is #'macho
+    format("wasm32-unknown-unknown") ~is #'wasm
+    format("x86_64-pc-windows-msvc") ~is #'coff
+    format("s390x-ibm-zos") ~is #'goff
+    format("spirv64-unknown-unknown") ~is #'spirv
+    p.describe_target(~triple: "powerpc-linux-gnu").little_endian ~is #false
+    p.describe_target(~triple: "riscv32-unknown-elf").pointer_size ~is 32
+
+// The default triple is `Info`'s default target triple.
+check:
+  p.describe_target().triple ~is p.info().default_target_triple
+
+// CPUs and both spellings of features.
+block:
+  let string_form = p.describe_target(
+    ~triple: x86_64, ~cpu: "haswell", ~features: "-avx2,+avx512f")
+  let list_form = p.describe_target(
+    ~triple: x86_64, ~cpu: "haswell", ~features: ["-avx2", "+avx512f"])
+  check:
+    string_form.cpu ~is "haswell"
+    string_form.enabled_features.contains("avx512f") ~is #true
+    string_form.enabled_features ~is list_form.enabled_features
+
+block:
+  fun spec_error(~triple: triple = x86_64, ~cpu: cpu = "", ~features: fs = ""):
+    error_code(
+      fun (): p.describe_target(~triple: triple, ~cpu: cpu, ~features: fs))
+  check:
+    spec_error(~triple: "nonsense-xyz-abc") ~is #'unknown_target
+    spec_error(~cpu: "pentium9") ~is #'invalid_target_spec
+    spec_error(~features: "avx2") ~is #'invalid_target_spec
+
+p.close()

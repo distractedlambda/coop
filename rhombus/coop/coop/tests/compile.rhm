@@ -1,0 +1,95 @@
+#lang rhombus
+
+// `Compile`.
+
+import:
+  coop
+  "common.rhm" open
+
+def p = coop.Process()
+
+fun asm(modules, & options, ~& kw_options) :: String:
+  p.compile(modules, ~output: #'assembly, & options, ~& kw_options).output
+
+//==============================================================================
+// Output kinds and object formats
+
+block:
+  fun object(triple): p.compile(arith, ~triple: triple).output
+  check:
+    starts_with(object(x86_64), #"\x7FELF") ~is #true
+    starts_with(object("arm64-apple-macosx"), #"\xCF\xFA\xED\xFE") ~is #true
+    starts_with(object("wasm32-unknown-unknown"), #"\x00asm") ~is #true
+    asm(arith, ~triple: aarch64).contains("arith:") ~is #true
+
+// A triple from the module.
+check:
+  asm(ir("target triple = \"" ++ aarch64 ++ "\"", arith)).contains("madd")
+  ~is #true
+
+check:
+  error_code(fun (): p.compile(arith))
+  ~is #'invalid_target_spec
+
+check:
+  error_code(fun (): p.compile(arith, ~triple: "nvptx64-nvidia-cuda"))
+  ~is #'unsupported
+
+//==============================================================================
+// Codegen options
+
+block:
+  fun x86(m, ~& options): asm(m, ~triple: x86_64, ~& options)
+  check:
+    x86(arith, ~cpu: "znver4").contains("imull") ~is #true
+    x86(arith, ~opt_level: #'none).contains("arith") ~is #true
+    x86(address).contains("movl\t$h") ~is #true
+    x86(address, ~reloc_model: #'pic).contains("(%rip)") ~is #true
+    x86(address, ~code_model: #'large).contains("movabsq") ~is #true
+    x86(arith, ~function_sections: #true).contains(".text.arith") ~is #true
+    x86(address, ~data_sections: #true).contains(".bss.h") ~is #true
+    x86(address).contains(".bss.h") ~is #false
+
+// Wasm puts data in sections of their own by default.
+check:
+  asm(address, ~triple: "wasm32-unknown-unknown").contains(".bss.h") ~is #true
+
+check:
+  error_code(fun (): p.compile(arith, ~triple: x86_64, ~code_model: #'tiny))
+  ~is #'unsupported
+
+check:
+  error_code(fun (): p.compile(arith, ~triple: x86_64, ~reloc_model: #'ropi))
+  ~is #'unsupported
+
+//==============================================================================
+// The optimization step
+
+block:
+  fun has_unused(~& options):
+    asm([calls_helper, helper], ~triple: x86_64, ~& options).contains("unused:")
+  check:
+    has_unused() ~is #true
+    // `~preserve` alone runs an empty pipeline: it internalizes, but nothing
+    // removes what it made unused.
+    has_unused(~preserve: ["main_fn"]) ~is #true
+    has_unused(~pipeline: "globaldce") ~is #true
+    has_unused(~pipeline: "globaldce", ~preserve: ["main_fn"]) ~is #false
+
+check:
+  error_code(fun (): p.compile(arith, ~triple: x86_64, ~pipeline: "bogus"))
+  ~is #'invalid_pipeline
+
+//==============================================================================
+// Codegen errors
+
+block:
+  let e = (try:
+             p.compile(bad_mnemonic, ~triple: x86_64)
+             ~catch e :: coop.ErrorResponse: e)
+  check:
+    e.code ~is #'codegen_failure
+    e.diagnostics[0].severity ~is #'error
+    e.diagnostics[0].message.contains("bogus_mnemonic") ~is #true
+
+p.close()

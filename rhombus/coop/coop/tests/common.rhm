@@ -1,0 +1,84 @@
+#lang rhombus
+
+// Inputs and helpers shared by the tests. The tests run against the `coop`
+// that `coop.Process` finds: set the `COOP` environment variable to choose one.
+
+import:
+  coop
+
+export:
+  x86_64
+  aarch64
+  ir
+  arith
+  address
+  calls_helper
+  helper
+  unselectable
+  bad_mnemonic
+  error_code
+  starts_with
+
+def x86_64 = "x86_64-unknown-linux-gnu"
+def aarch64 = "aarch64-unknown-linux-gnu"
+
+// Textual IR from lines.
+fun ir(line :: String, ...) :~ String:
+  String.join([line, ...], "\n") ++ "\n"
+
+def arith = ir(
+  "define i32 @arith(i32 %x, i32 %y) {",
+  "  %a = mul i32 %x, %y",
+  "  %b = add i32 %a, 7",
+  "  ret i32 %b",
+  "}")
+
+// A `dso_local` global whose address shows relocation and code models at work.
+def address = ir(
+  "@h = dso_local global i32 0",
+  "define ptr @address() {",
+  "  ret ptr @h",
+  "}")
+
+def calls_helper = ir(
+  "declare i32 @helper(i32)",
+  "define i32 @main_fn(i32 %x) {",
+  "  %r = call i32 @helper(i32 %x)",
+  "  ret i32 %r",
+  "}")
+
+def helper = ir(
+  "define i32 @helper(i32 %x) {",
+  "  %r = add i32 %x, 1",
+  "  ret i32 %r",
+  "}",
+  "define i32 @unused(i32 %x) {",
+  "  ret i32 %x",
+  "}")
+
+// An AArch64 intrinsic, which instruction selection for x86-64 can't handle:
+// LLVM reports a fatal error, which crashes `coop`.
+def unselectable = ir(
+  "declare i64 @llvm.aarch64.get.fpcr()",
+  "define i64 @f() {",
+  "  %v = call i64 @llvm.aarch64.get.fpcr()",
+  "  ret i64 %v",
+  "}")
+
+def bad_mnemonic = ir(
+  "define void @f() {",
+  "  call void asm sideeffect \"bogus_mnemonic %eax\", \"\"()",
+  "  ret void",
+  "}")
+
+// The code of the `coop.ErrorResponse` that `thunk` throws, or `#false` if it
+// returns.
+fun error_code(thunk :: Function.of_arity(0)) :~ maybe(coop.ErrorCode):
+  try:
+    thunk()
+    #false
+    ~catch e :: coop.ErrorResponse:
+      e.code
+
+fun starts_with(b :: Bytes, prefix :: Bytes) :~ Boolean:
+  b.length() >= prefix.length() && b.subbytes(0, prefix.length()).snapshot() == prefix

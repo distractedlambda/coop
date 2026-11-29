@@ -1,0 +1,164 @@
+#lang rhombus/and_meta
+
+// Processes: starting, crashes, restarts, closing, and concurrency.
+
+import:
+  coop
+  rhombus/envvar
+  rhombus/runtime_path
+  rhombus/thread open
+  "common.rhm" open
+
+runtime_path.def fake_coop: "fake-coop.sh"
+
+fun fake(mode :: String):
+  coop.Process(~executable: fake_coop, ~args: [mode])
+
+// The exception that `thunk` throws.
+fun thrown(thunk :: Function.of_arity(0)):
+  try:
+    thunk()
+    #false
+    ~catch e :: Exn:
+      e
+
+//==============================================================================
+// Crashes and restarts
+
+block:
+  let p = coop.Process()
+  let pid = p.pid
+  let crash = thrown(fun (): p.compile(unselectable, ~triple: x86_64))
+  check:
+    pid is_a Int ~is #true
+    crash is_a coop.Crash ~is #true
+    crash is_a coop.Failure ~is #true
+    crash.exit_status == 0 ~is #false
+    crash.stderr.contains("LLVM ERROR: Cannot select") ~is #true
+    // The message keeps LLVM's message but leaves out the stack trace.
+    crash.message.contains("LLVM ERROR: Cannot select") ~is #true
+    crash.message.contains("#0 0x") ~is #false
+    p.pid ~is #false
+    // The next request starts a new process.
+    p.compile(arith, ~triple: x86_64).output is_a Bytes ~is #true
+    p.pid is_a Int ~is #true
+    p.pid == pid ~is #false
+  p.close()
+
+// A process that crashes at startup.
+check:
+  thrown(fun (): coop.Process(~args: ["-coop-test-hook=fatal-error"]))
+  ~is_a coop.Crash
+
+// Stray output on stdout goes to stderr instead of breaking the protocol, and
+// `~stderr` echoes stderr.
+block:
+  let echo = Port.Output.open_string()
+  let p = coop.Process(~args: ["-coop-test-hook=stdout"], ~stderr: echo)
+  let info = p.info()
+  p.close()
+  check:
+    info.protocol_version ~is coop.protocol_version
+    echo.get_string().contains("coop-test-hook: C stdio") ~is #true
+
+// A process that dies in a request.
+block:
+  let p = fake("dies")
+  let crash = thrown(fun (): p.targets())
+  check:
+    crash is_a coop.Crash ~is #true
+    crash.exit_status ~is 3
+    crash.stderr ~is "fake-coop: dying\n"
+
+//==============================================================================
+// Bad executables and responses
+
+check:
+  thrown(fun (): fake("version2")).message
+  ~is ("coop: `" +& fake_coop +& "` speaks protocol version 2, but this "
+         ++ "library speaks version 1")
+
+block:
+  let p = fake("garbage")
+  check:
+    thrown(fun (): p.targets()).message
+    ~is "coop: malformed response: invalid status 2"
+  p.kill()
+
+check:
+  thrown(fun (): coop.Process(~executable: "no-such-coop-executable")).message
+  ~is "coop: cannot find `no-such-coop-executable` on PATH"
+
+check:
+  thrown(fun (): coop.Process(~executable: "/nonexistent/coop"))
+  ~is_a coop.Failure
+
+check:
+  coop.Process(~executable: "coop", ~hardened: #true)
+  ~throws "both `~executable` and `~hardened` given"
+
+// `COOP` (or `COOP_HARDENED`) names the executable when `~executable` doesn't.
+check:
+  parameterize { envvar.EnvVars.current: envvar.EnvVars.current().copy() }:
+    envvar.putenv("COOP_HARDENED", to_string(fake_coop))
+    thrown(fun (): coop.Process(~hardened: #true, ~args: ["version2"]))
+      .message.contains("protocol version 2")
+  ~is #true
+
+//==============================================================================
+// Closing and killing
+
+block:
+  let p = coop.Process()
+  p.close()
+  check:
+    p.pid ~is #false
+    thrown(fun (): p.info()).message ~is "coop: the process is closed"
+  // Closing twice is fine.
+  p.close()
+
+check:
+  Closeable.let p = coop.Process()
+  p.info().protocol_version
+  ~is coop.protocol_version
+
+// Killing an idle process: the next request starts a new one.
+block:
+  let p = coop.Process()
+  let pid = p.pid
+  p.kill()
+  check:
+    p.pid ~is #false
+    p.info().protocol_version ~is coop.protocol_version
+    p.pid == pid ~is #false
+  p.close()
+
+// Killing a process with a request in flight: the request throws `Crash`.
+block:
+  let p = fake("silent")
+  let killer = thread:
+    Thread.sleep(0.2)
+    p.kill()
+  let crash = thrown(fun (): p.info())
+  killer.wait()
+  check:
+    crash is_a coop.Crash ~is #true
+  p.close()
+
+//==============================================================================
+// Concurrency: requests from several threads take turns.
+
+block:
+  let p = coop.Process()
+  let results = MutableList()
+  let threads:
+    for List (i in 0..8):
+      thread:
+        let out = p.compile(arith, ~triple: x86_64, ~output: #'assembly).output
+        results.add(out)
+  for (th in threads):
+    th.wait()
+  check:
+    results.length() ~is 8
+    (for all (r in results): r == results[0]) ~is #true
+  p.close()

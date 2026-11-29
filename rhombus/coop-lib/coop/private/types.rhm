@@ -1,0 +1,195 @@
+#lang rhombus/static
+
+// The library's data: enumerations, decoded results, and exceptions.
+
+export:
+  protocol_version
+  Severity
+  ErrorCode
+  ObjectFormat
+  OptLevel
+  RelocModel
+  CodeModel
+  Diagnostic
+  Info
+  Target
+  Feature
+  TargetDescription
+  Optimized
+  Compiled
+  Failure
+  ErrorResponse
+  Crash
+  throw_failure
+  enum_byte
+  byte_enum
+
+// The protocol version this library speaks.
+def protocol_version :: Nat = 1
+
+//==============================================================================
+// Enumerations. Each one's symbols are listed in the order of their encodings
+// (from 0, except for error codes, and for relocation and code models, where 0
+// means the default).
+
+enum Severity
+| error
+| warning
+| remark
+| note
+
+enum ErrorCode
+| malformed_request
+| unknown_request_kind
+| response_too_large
+| invalid_module
+| link_failure
+| verification_failure
+| unknown_target
+| invalid_target_spec
+| target_mismatch
+| invalid_pipeline
+| codegen_failure
+| unsupported
+| optimization_failure
+| internal_error
+
+enum ObjectFormat
+| unknown
+| coff
+| dxcontainer
+| elf
+| goff
+| macho
+| spirv
+| wasm
+| xcoff
+
+enum OptLevel
+| none
+| less
+| default
+| aggressive
+
+enum RelocModel
+| static
+| pic
+| dynamic_no_pic
+| ropi
+| rwpi
+| ropi_rwpi
+
+enum CodeModel
+| tiny
+| small
+| kernel
+| medium
+| large
+
+// Each enumeration's symbols with their encodings.
+def encodings :: Map:
+  fun numbered(start :: Nat, syms :: List) :~ Map:
+    for Map (sym in syms, i in start..):
+      values(sym, i)
+  {
+    #'severity: numbered(0, [#'error, #'warning, #'remark, #'note]),
+    #'error_code:
+      numbered(
+        1,
+        [#'malformed_request, #'unknown_request_kind, #'response_too_large,
+         #'invalid_module, #'link_failure, #'verification_failure,
+         #'unknown_target, #'invalid_target_spec, #'target_mismatch,
+         #'invalid_pipeline, #'codegen_failure, #'unsupported,
+         #'optimization_failure])
+        ++ { #'internal_error: 255 },
+    #'object_format:
+      numbered(
+        0,
+        [#'unknown, #'coff, #'dxcontainer, #'elf, #'goff, #'macho, #'spirv,
+         #'wasm, #'xcoff]),
+    #'opt_level: numbered(0, [#'none, #'less, #'default, #'aggressive]),
+    #'reloc_model:
+      numbered(
+        1,
+        [#'static, #'pic, #'dynamic_no_pic, #'ropi, #'rwpi, #'ropi_rwpi]),
+    #'code_model: numbered(1, [#'tiny, #'small, #'kernel, #'medium, #'large]),
+  }
+
+def decodings :: Map:
+  for Map ((kind, codes :~ Map) in encodings):
+    values(
+      kind,
+      for Map ((sym, code) in codes):
+        values(code, sym))
+
+// The encoding of `sym` in the enumeration named `kind`.
+fun enum_byte(kind :: Symbol, sym :: Symbol) :~ Byte:
+  (encodings[kind] :~ Map)[sym]
+
+// The symbol of the enumeration named `kind` that `b` encodes.
+fun byte_enum(kind :: Symbol, b :: Byte) :~ Symbol:
+  (decodings[kind] :~ Map).get(
+    b,
+    fun ():
+      throw_failure(
+        "coop: malformed response: invalid " +& kind +& " " +& b))
+
+//==============================================================================
+// Decoded results.
+
+class Diagnostic(severity :: Severity, message :: String)
+
+class Info(
+  protocol_version :: Nat,
+  coop_version :: String,
+  llvm_version :: String,
+  process_triple :: String,
+  default_target_triple :: String,
+  host_cpu :: String,
+  host_features :: List.of(String))
+
+class Target(
+  name :: String,
+  description :: String,
+  has_target_machine :: Boolean)
+
+class Feature(name :: String, description :: String)
+
+class TargetDescription(
+  triple :: String,
+  target_name :: String,
+  object_format :: ObjectFormat,
+  data_layout :: String,
+  pointer_size :: Nat,
+  little_endian :: Boolean,
+  cpu :: String,
+  enabled_features :: List.of(String),
+  cpus :: List.of(String),
+  features :: List.of(Feature))
+
+class Optimized(
+  module :: Bytes || String,
+  diagnostics :: List.of(Diagnostic))
+
+class Compiled(
+  output :: Bytes || String,
+  diagnostics :: List.of(Diagnostic))
+
+//==============================================================================
+// Exceptions.
+
+class Failure():
+  nonfinal
+  extends Exn.Fail
+
+class ErrorResponse(
+  code :: ErrorCode,
+  response_message :: String,
+  diagnostics :: List.of(Diagnostic)):
+  extends Failure
+
+class Crash(exit_status :: Int, stderr :: String):
+  extends Failure
+
+fun throw_failure(message :: String) :: Never:
+  throw Failure(message, Continuation.Marks.current())

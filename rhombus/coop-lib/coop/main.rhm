@@ -1,0 +1,28 @@
+#lang rhombus/static
+
+// A client library for coop ("Codegen Out Of Process"); see the `coop`
+// package's documentation.
+
+import:
+  "private/types.rhm" open
+  "private/process.rhm" open
+
+export:
+  protocol_version
+  Process
+  Info
+  Target
+  Feature
+  TargetDescription
+  Optimized
+  Compiled
+  Diagnostic
+  Severity
+  ErrorCode
+  ObjectFormat
+  OptLevel
+  RelocModel
+  CodeModel
+  Failure
+  ErrorResponse
+  Crash
