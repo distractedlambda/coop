@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Weekly, so that every LLVM prefix in the cache is accessed at least once a week: GitHub evicts
+  # cache entries that go 7 days without one.
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Cancelling a run on main would throw away LLVM builds that are about to be cached.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Builds the LLVM prefix of each build configuration on each platform, unless it's cached.
+  # Prefixes take 30-90 minutes to build on hosted runners, so a run only builds the ones whose
+  # inputs changed (see scripts/ci/llvm-cache.sh).
+  llvm:
+    name: LLVM (${{ matrix.config }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        config: [test, release, hardened]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the toolchain
+        run: scripts/ci/install-toolchain.sh
+
+      - name: Compute the cache key
+        id: cache
+        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
+
+      - name: Look up the cached prefix
+        id: restore
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          path: ${{ steps.cache.outputs.paths }}
+          # Scheduled runs download the entry, which surely counts as an access; other runs only
+          # check that it exists (jobs that build coop download it).
+          lookup-only: ${{ github.event_name != 'schedule' }}
+
+      - name: Build the prefix
+        if: steps.restore.outputs.cache-hit != 'true'
+        run: scripts/build-llvm.sh --config ${{ matrix.config }}
+
+      # Saved even if a later step fails, but only after a successful build.
+      - name: Save the prefix
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          key: ${{ steps.cache.outputs.key }}
+          path: ${{ steps.cache.outputs.paths }}
+
+      - name: Report disk usage
+        if: always()
+        run: |
+          df -h .
+          du -sh .llvm/* 2>/dev/null || true

@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034  # (sourced; every variable is used elsewhere)
 # Pinned versions of coop's build dependencies, sourced by the scripts in this directory.
 # CI keys its caches on a hash of this file, so any change here rebuilds the dependencies.
 
@@ -14,3 +15,7 @@ MIMALLOC_SHA256=8bc9f820eaf3dad3509d7930d80c40512bc51e04989641f892ee64c46b7ab0d8
 ALPINE_VERSION=3.24.4
 ALPINE_MINIROOTFS_SHA256_aarch64=4b14c18f7e90a063b61462ea1462a5732c154bf6adad594974fe6487cd98a8de
 ALPINE_MINIROOTFS_SHA256_x86_64=cdaa38cb8de3537967ee5b6c9b6cd00cc962da2b018e6eea48696bb274923012
+
+# Major version of the clang, lld, and LLVM binutils that CI installs from apt.llvm.org on Linux
+# (scripts/ci/install-toolchain.sh). It must be able to read LLVM 23's bitcode, for ThinLTO.
+CI_CLANG_MAJOR=23

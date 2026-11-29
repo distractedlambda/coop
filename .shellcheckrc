@@ -1,0 +1,2 @@
+# Lets shellcheck follow `source "$script_dir/..."` in the scripts.
+source-path=SCRIPTDIR

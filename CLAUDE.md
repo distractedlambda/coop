@@ -32,6 +32,15 @@ measurements) and commit it with the work.
 - `cmake/ubsan-ignorelist.txt` applies to LLVM and coop alike; every coop-specific entry must say
   why it exists.
 
+## CI
+
+- `.github/workflows/ci.yml` stays thin; its steps live in `scripts/ci/` (and `build-llvm.sh`) so
+  they also run outside of GitHub Actions, e.g., in an `ubuntu:24.04` container to rehearse a
+  Linux job. LLVM prefixes are cached under keys from `scripts/ci/llvm-cache.sh`; changing any
+  file it hashes rebuilds all nine prefixes in CI (30–90 minutes each).
+- Check workflows with `actionlint` and scripts with `shellcheck` before committing.
+- Nobody but the user can push, so CI results come back from them; make each round trip count.
+
 ## Protocol and tests
 
 - [`docs/protocol.md`](docs/protocol.md) is the authoritative protocol spec; change it together

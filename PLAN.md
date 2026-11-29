@@ -65,8 +65,9 @@ docs/protocol.md                    authoritative wire-format spec
 tests/                              end-to-end tests (Python, stdlib only) and .ll inputs
 scripts/build-llvm.sh               builds an LLVM install prefix (+ mimalloc for musl) per config
 scripts/make-musl-sysroot.sh        assembles the Alpine sysroot of musl builds
-scripts/versions.sh                 pinned LLVM, mimalloc, and Alpine versions and SHA-256s
-.github/workflows/                  CI
+scripts/versions.sh                 pinned LLVM, mimalloc, and Alpine versions and SHA-256s, and CI's clang
+scripts/ci/                         CI steps that also run outside of GitHub Actions
+.github/workflows/ci.yml            CI
 rhombus/coop-lib/                   Rhombus client library (Racket package, collection `coop`)
 rhombus/coop/                       umbrella package: Rhombus tests and Scribble docs
 .llvm/ (git-ignored)                downloads, sources, build trees, prefixes, sysroot
@@ -334,24 +335,42 @@ Notes:
 - `ctest` runs the Python suite; CI runs it against the `test`, `release`, and `hardened` builds.
 - The Rhombus library has its own `raco test` suite that runs against a built `coop`.
 
-## CI (draft)
+## CI
+
+One workflow, `.github/workflows/ci.yml` (on pushes to `main`, pull requests, by hand, and
+weekly). It stays thin: the work happens in scripts that also run outside of GitHub Actions
+(`scripts/ci/`, plus `build-llvm.sh`), so a container can rehearse a Linux job (session 6 did).
 
 - Runners: `ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64), `macos-15` (aarch64).
-- Toolchains: on Linux, clang/lld/llvm-ar 23 from apt.llvm.org, plus a cached musl sysroot for
-  `release` and `hardened`; on macOS, Xcode's clang and `ld` (or Homebrew `llvm@23` with
-  `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
-- Jobs: one LLVM job per (platform, config) for `test`, `release`, and `hardened` (9 jobs), each
-  of which restores its prefix from cache and only builds on a miss; then one `coop` job per
-  (platform, config) that builds, runs the tests, and (for `release` and `hardened`) uploads the
-  executable plus its debug file as artifacts.
-- Caching: `actions/cache/restore` + `actions/cache/save` (split, so a built LLVM is saved even if
-  later steps fail), keyed on a hash of `scripts/build-llvm.sh`, `scripts/llvm-version`, the
-  platform, the config, and the compiler version. A weekly scheduled run restores every cache entry
-  to keep it from being evicted after 7 days without access. Prefixes stay small (no tools, line
-  tables only) to fit the 10 GB per-repository cache budget. If eviction or size still bites,
-  switch to storing prefixes as release assets or OCI artifacts on GHCR.
-- Workflows are checked locally with `actionlint`. Claude can't push, so every CI change needs the
+- Toolchains (`scripts/ci/install-toolchain.sh`): on Linux, clang, lld, and LLVM's binutils from
+  apt.llvm.org in the major version `CI_CLANG_MAJOR` (23, in `scripts/versions.sh`), with
+  compiler-rt's UBSan runtime, put first on `PATH`; on macOS, Xcode's clang and `ld` plus Ninja (or
+  Homebrew `llvm@23` with `-Wl,-lto_library,...`, if Apple's toolchain causes trouble).
+- Jobs: `llvm`, one per (platform, config) for `test`, `release`, and `hardened` (9 jobs), each of
+  which looks up its prefix in the cache and only builds and saves it on a miss; then (session 7)
+  one `coop` job per (platform, config) that restores the prefix, builds, runs the tests, and (for
+  `release` and `hardened`) uploads the executable plus its debug file as artifacts.
+- Caching (`scripts/ci/llvm-cache.sh`, which the `llvm` and `coop` jobs both call so they agree on
+  keys and paths): `actions/cache/restore` + `actions/cache/save`, split so that a built prefix is
+  saved even if later steps fail. The key is `llvm-<epoch>-<config>-<os>-<arch>-<toolchain>-<hash>`,
+  where the hash covers `build-llvm.sh`, `make-musl-sysroot.sh`, `versions.sh`, and the musl
+  toolchain file and UBSan ignore list; the toolchain is clang's major version on Linux (patch
+  releases read each other's bitcode, and apt.llvm.org replaces them) and Apple's full clang build
+  number on macOS. Musl prefixes are cached together with the sysroot they were built against,
+  whose Alpine packages aren't pinned. The `llvm` jobs only check that an entry exists
+  (`lookup-only`), except in the weekly run, which downloads every entry so none goes 7 days without
+  an access (GitHub's eviction rule). Compressed sizes (aarch64 Linux): `test` 254 MB, `release`
+  317 MB, `hardened` 557 MB, the sysroot 63 MB, so the nine entries need about 3.5 GB of the 10 GB
+  per-repository budget, leaving room for stale entries after a key change. If eviction or size
+  still bites, switch to storing prefixes as release assets or OCI artifacts on GHCR.
+- Concurrency: one run per ref; a newer run cancels an older one only for pull requests, since
+  cancelling a run on `main` would throw away LLVM builds about to be cached.
+- Workflows are checked locally with `actionlint`, and shell scripts with `shellcheck`
+  (`.shellcheckrc` lets it follow `versions.sh`). Claude can't push, so every CI change needs the
   user to push and report back; plan for a few round trips.
+- Known risk: the `coop` jobs must compute the same key as the `llvm` job of their platform. If a
+  runner-image rollout changes Xcode between the two jobs of one run, the macOS `coop` job misses
+  the cache; pin Xcode (`DEVELOPER_DIR`) if that happens.
 
 ## Rhombus library (draft)
 
@@ -519,9 +538,15 @@ Each session should end with everything committed, building, and its tests passi
       (e.g., `scripts/bench.py`, timing `Compile` with `default<O2>` on
       `.llvm/bench/ScalarEvolution.bc`), and check it reproduces session 1's numbers.
 
-### Session 6: CI, part 1 (LLVM builds and caching) — `todo`
-- [ ] Workflow with the nine LLVM jobs, toolchain setup, cache restore/save, weekly cache warming.
-- [ ] `actionlint` clean; user pushes and reports; iterate until all nine prefixes build and cache.
+### Session 6: CI, part 1 (LLVM builds and caching) — `waiting for the user's push`
+- [x] Workflow with the nine LLVM jobs, toolchain setup, cache restore/save, weekly cache warming
+      (`.github/workflows/ci.yml`, `scripts/ci/`).
+- [x] `actionlint` and `shellcheck` clean; the Linux steps rehearsed in an `ubuntu:24.04` container
+      on aarch64 (session log).
+- [ ] User pushes and reports; iterate until all nine prefixes build and cache. Things to look
+      at in the first run: whether apt.llvm.org serves x86_64 as it does aarch64, disk space on
+      the x86_64 runner, and the macOS jobs (Apple clang building LLVM 23 with ThinLTO and UBSan
+      has never run).
 
 ### Session 7: CI, part 2 (coop builds, tests, artifacts) — `todo`
 - [ ] `release` and `hardened` links (ThinLTO; fully static musl + mimalloc on Linux) and split
@@ -740,3 +765,26 @@ Each session should end with everything committed, building, and its tests passi
     This reproduces session 1's numbers (8.1, 9.1, and 24.8 s; 0.77, 0.78, and 1.56 s for the
     tiny module, which the in-process benchmark measured without Python and the protocol).
     `coop` links took 1:37 (3.8 GB) for `release` and 2:09 (5.1 GB) for `hardened`.
+
+- **2026-11-29 (session 6)**: CI, part 1: `.github/workflows/ci.yml` with the nine `llvm` jobs,
+  whose steps live in `scripts/ci/install-toolchain.sh` (apt.llvm.org clang on Linux, pinned by
+  major version as `CI_CLANG_MAJOR` in `versions.sh`; Ninja on macOS) and
+  `scripts/ci/llvm-cache.sh` (cache keys and paths, shared with session 7's jobs); see [CI](#ci)
+  for the design. Not yet run on GitHub: it needs the user to push. Decisions:
+  - The Linux toolchain counts in cache keys by its major version only, so apt.llvm.org's patch
+    releases don't rebuild six prefixes; Apple's clang counts by its full build number.
+  - Musl prefixes are cached together with their sysroot, since Alpine's packages move within a
+    branch and coop must be built against the sysroot LLVM was.
+  - `llvm` jobs only look entries up (`lookup-only`), except in the weekly scheduled run, which
+    downloads them all to count as accesses.
+  - Runs on `main` aren't cancelled by newer ones (they'd lose LLVM builds about to be cached).
+  - Actions: `actions/checkout@v7`, `actions/cache/{restore,save}@v6` (the latest majors).
+  Rehearsal: the Linux job's scripts in an `ubuntu:24.04` podman container on this aarch64
+  machine (8 cores), from a copy of the repo: apt.llvm.org's arm64 packages installed clang
+  23.1.6, and all three prefixes built (`release` 6.7 min, `hardened` 10.0 min, `test` 11.8 min).
+  Peak disk use is the source tree (2.6 GB) plus the build tree (`release` 2.4, `hardened` 3.5,
+  `test` 3.8 GB) plus the prefix, under 8 GB, which fits hosted runners. Going on into session 7's
+  territory, `coop` built against each prefix in the container (`release` ThinLTO link 2:00,
+  `hardened` 2:56), all 127 tests passed on all three, and the two musl executables are fully
+  static. Compressed cache entries (`zstd -3 --long=30` of the local prefixes): `test` 254 MB,
+  `release` 317 MB, `hardened` 557 MB, sysroot 63 MB.
