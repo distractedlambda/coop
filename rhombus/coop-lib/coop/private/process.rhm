@@ -105,10 +105,24 @@ fun locate(executable :: maybe(PathString), hardened :: Boolean) :~ Path:
           || throw_failure("coop: cannot find `" +& path +& "` on PATH")
       | path.to_absolute_path()
   | ~else:
-      subprocess.find_executable_path(name)
+      let package = name ++ "-" ++ platform()
+      bundled(name, package)
+        || subprocess.find_executable_path(name)
         || throw_failure(
-          "coop: cannot find `" ++ name ++ "` on PATH, and " ++ var
-            ++ " is not set")
+          "coop: cannot find `" ++ name ++ "`: " ++ var ++ " is not set, no `"
+            ++ package ++ "` package is installed"
+            ++ (if hardened | " (the `coop-hardened` package installs it)" | "")
+            ++ ", and there is no `" ++ name ++ "` on PATH")
+
+// The platform as the package system names it, which names the packages that
+// hold `coop` executables, e.g., `coop-x86_64-linux`.
+fun platform() :~ String:
+  rkt.#{path->string}(rkt.#{system-library-subpath}(#false))
+
+// The executable in the package for this platform, which installs it in a
+// collection of the same name, if that package is installed.
+fun bundled(name :: String, package :: String) :: maybe(Path):
+  rkt.#{collection-file-path}(name, package, ~fail: fun (_): #false)
 
 //==============================================================================
 // Encoding requests and decoding responses.

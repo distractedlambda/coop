@@ -34,6 +34,18 @@ library's interface requires, and defers to the
 specification for the details of how @tt{coop} carries them
 out.
 
+COOP's releases include @tt{coop} executables for x86-64
+and AArch64 Linux and for AArch64 macOS, which the package
+catalog serves as one package per platform (e.g.,
+@tt{coop-aarch64-macosx}); @tt{coop-lib} depends on the one
+for the current platform, so installing the library installs
+the executable that matches it. The hardened executables
+(see @rhombus(coop.Process)) are larger, and optional: the
+@tt{coop-hardened} package installs the one for the current
+platform. On other platforms, or to use another build of
+@tt{coop}, the @tt{COOP} environment variable (or
+@rhombus(~executable)) names the executable.
+
 @margin_note{COOP is a work-in-progress; until its first
 release, the protocol (and with it this library) may change
 in incompatible ways.}
@@ -57,15 +69,20 @@ in incompatible ways.}
 
   The executable is @rhombus(executable) if it is given;
   otherwise, it is the value of the @tt{COOP} environment
-  variable if that is set, or else the first @tt{coop} on
-  the @tt{PATH}. If @rhombus(hardened) is true, the
-  executable is instead the value of @tt{COOP_HARDENED}, or
-  else the first @tt{coop-hardened} on the @tt{PATH}; that
-  is, the variant of @tt{coop} built with LLVM's assertions
-  and with trapping checks for undefined behavior, which is
-  slower but turns many of LLVM's bugs (and many problems
-  with its input that LLVM doesn't diagnose) into crashes
-  with a message, rather than into miscompilations. It is an
+  variable if that is set, or else the one that the
+  @tt{coop-}@italic{platform} package for the current
+  platform holds (e.g., @tt{coop-x86_64-linux}), if that is
+  installed, or else the first @tt{coop} on the @tt{PATH}.
+  If @rhombus(hardened) is true, the executable is instead
+  the value of @tt{COOP_HARDENED}, or else the one in the
+  @tt{coop-hardened-}@italic{platform} package (which the
+  @tt{coop-hardened} package installs), or else the first
+  @tt{coop-hardened} on the @tt{PATH}; that is, the variant
+  of @tt{coop} built with LLVM's assertions and with
+  trapping checks for undefined behavior, which is slower
+  but turns many of LLVM's bugs (and many problems with its
+  input that LLVM doesn't diagnose) into crashes with a
+  message, rather than into miscompilations. It is an
   error to give both @rhombus(executable) and a true
   @rhombus(hardened). A pathless @rhombus(executable) (or
   environment variable) is looked up on the @tt{PATH}, and a

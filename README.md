@@ -14,10 +14,13 @@ This repository also contains a [Rhombus][2] library that manages `coop` process
 an RPC-style interface to them.
 
 ## Status
-Under construction; see [`PLAN.md`](PLAN.md) for the design and the roadmap.
+Under construction; see [`PLAN.md`](PLAN.md) for the design and the roadmap, and
+[`RELEASING.md`](RELEASING.md) for how releases are made.
 
 ## License
-COOP is distributed under the MIT license; see [`LICENSE`](LICENSE).
+COOP is distributed under the MIT license; see [`LICENSE`](LICENSE). The `coop` executable also
+contains LLVM and, on Linux, musl and mimalloc, among others; `coop -licenses` prints all of
+their licenses (see [`licenses/`](licenses/README.md)).
 
 [1]: https://llvm.org
 [2]: https://rhombus-lang.org

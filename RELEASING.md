@@ -1,0 +1,85 @@
+# Releasing COOP
+
+A release is a GitHub release with `coop` and `coop-hardened` for each platform and the Rhombus
+library's packages. The Racket package catalog (pkgs.racket-lang.org) serves every one of those
+packages from the *latest* release's assets, so publishing a release updates them all.
+
+## Versions
+
+coop's version is in `project(coop VERSION ...)` in `CMakeLists.txt`, and `Info` reports it. It
+is also the version of every Rhombus package, so it must be a valid Racket version:
+`<major>.<minor>`, or `<major>.<minor>.<patch>` with a nonzero `<patch>` (`0.2`, `0.2.1`; not
+`0.2.0`). `rhombus/coop-lib`, `rhombus/coop`, and `rhombus/coop-hardened` each declare it in
+their `info.rkt`, and require it of the coop packages they depend on (the package system only
+knows lower bounds, but those keep a newer library from being installed with older executables).
+`scripts/ci/check-version.sh` checks all of that; CI runs it.
+
+## Making a release
+
+1. Set the new version in `CMakeLists.txt` and the three `info.rkt` files, and run
+   `scripts/ci/check-version.sh`. If the library now needs a newer Racket or Rhombus, see
+   [below](#raising-the-minimum-racket-or-rhombus) first.
+2. Commit, tag the commit `v<version>`, and push both. On the tag, CI runs as usual, and when
+   every job has passed, its `release` job creates a **draft** release with:
+   - `coop-<arch>-<os>.tar.xz` and `coop-hardened-<arch>-<os>.tar.xz`, each holding just the
+     executable, and their `-debug.tar.xz` counterparts (12 archives);
+   - the Racket packages `coop-<platform>.zip` and `coop-hardened-<platform>.zip` (one per
+     platform, holding the executable), and `coop-lib.zip`, `coop.zip`, and `coop-hardened.zip`,
+     each with the `.CHECKSUM` file that the package system reads;
+   - `SHA256SUMS`.
+3. Check the draft (e.g., download an archive and run `coop -licenses`), then publish it. Drafts
+   (and prereleases) are invisible to `releases/latest`, so nothing changes for users before this.
+4. The catalog notices the new assets when it next checks each package's source. Until it has
+   checked a package, its recorded checksum is the previous release's, so installing that package
+   fails with an "unexpected checksum" error (updates just find nothing new). To shorten that
+   window, have the catalog check each package right away from its page on pkgs.racket-lang.org.
+
+To redo a release, delete the draft (and the tag, if the commit changes) and push the tag again.
+
+## Raising the minimum Racket or Rhombus
+
+`coop-lib` requires minimum versions of `base` (i.e., Racket) and `rhombus-lib`; keep them at
+what CI tests against (the Rhombus release pinned in `scripts/ci/install-racket.sh`, and the
+Racket version it is built on), and raise them together. An installation can't get a newer
+`base` or `rhombus-lib` through `raco pkg` (each Rhombus or Racket release's own catalog pins
+them), so a release with higher minimums can't be installed on the Racket versions it drops, and
+`raco pkg update` there refuses it (leaving the installed packages alone).
+
+So that those installations keep getting the last release that supports them, give each of the
+nine packages a version exception on pkgs.racket-lang.org (the catalog's `versions` table, keyed
+by Racket version; `raco pkg` sends its version with every lookup) for each dropped Racket
+version, pointing at that release's fixed URL (`releases/download/v<old>/<package>.zip`) with
+the checksum from its `.CHECKSUM` file. Add them before publishing the release that raises the
+minimums, and keep them afterwards. Each Rhombus release is built on a Racket release of its own
+(Rhombus 1.0 on Racket 9.2, 1.1 on 9.3), so keying by Racket version works; development builds of
+Racket match no exception and get the latest release.
+
+## The first release
+
+Register the nine packages on pkgs.racket-lang.org, each with the source
+`https://github.com/distractedlambda/coop/releases/latest/download/<package>.zip`: `coop-lib`,
+`coop`, `coop-hardened`, `coop-x86_64-linux`, `coop-aarch64-linux`, `coop-aarch64-macosx`,
+`coop-hardened-x86_64-linux`, `coop-hardened-aarch64-linux`, and `coop-hardened-aarch64-macosx`.
+
+## Testing before publishing
+
+- Every CI run builds the packages (`scripts/ci/racket-packages.sh`), installs them into the
+  pinned Rhombus release from a local catalog, checks that `coop.Process` finds the bundled
+  executables, and runs the library's tests against them (`scripts/ci/test-racket-packages.sh`).
+- `racket-packages.sh --catalog <dir>` writes such a catalog anywhere, for trying packages by
+  hand with `raco pkg install --catalog file://<dir> coop-lib` (use a scratch `PLTUSERHOME`).
+- To rehearse what the catalog does across releases, serve fake releases and a catalog over HTTP:
+  catalog entries are files `pkg/<name>` holding a hash table with `source`, `checksum`, and
+  optionally `versions`, and a server that redirects `releases/latest/download/<file>` to a
+  release's directory stands in for GitHub. (The catalog's URL must end in `/`.) PLAN.md's
+  session log has the scenarios that were checked this way.
+- A test tag (e.g., `v0.0.1`, after setting that version) exercises the `release` job; delete
+  the draft and the tag afterwards.
+
+## Development installations
+
+A development installation with `rhombus/coop-lib` linked depends on the executables' packages
+too: `scripts/link-dev-coop.sh build/release/coop build/hardened/coop-hardened` installs local
+builds as those packages (linked, holding symbolic links), so `raco setup` finds the
+dependencies, and `coop.Process` uses those builds when `COOP` isn't set. Run it before linking
+`rhombus/coop-lib`.

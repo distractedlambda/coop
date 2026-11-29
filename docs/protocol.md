@@ -15,7 +15,9 @@ protocol **version 1**.
   go to any `coop` process of the same version, and a client may restart a process at any time.
 - `coop`'s command-line arguments go to LLVM's command-line option parser (`llvm::cl`), so a
   client can set LLVM's process-wide options, e.g. `-x86-asm-syntax=intel`; `coop -help` lists
-  them. coop's own one option, the hidden `-coop-test-hook`, is for its tests.
+  them. coop has two options of its own: `-licenses` prints the licenses of coop and of the
+  software it contains to stdout and exits (status 0); the hidden `-coop-test-hook` is for its
+  tests.
 - To shut `coop` down, close its stdin between requests: it exits with status 0.
 
 ### Exit statuses

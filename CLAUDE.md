@@ -42,6 +42,12 @@ measurements) and commit it with the work.
   rebuild coop; the `rhombus` jobs test the library against those cached builds.
 - Check workflows with `actionlint` and scripts with `shellcheck` before committing.
 - Nobody but the user can push, so CI results come back from them; make each round trip count.
+- A tag `v<version>` makes a draft GitHub release; [`RELEASING.md`](RELEASING.md) describes
+  releases, versions (coop's is in `CMakeLists.txt` and is also the Rhombus packages'; it must be
+  a valid Racket version, and `scripts/ci/check-version.sh` checks that all agree), and the
+  package catalog.
+- `coop -licenses` prints the license texts in `licenses/`, which CMake embeds; update them (see
+  `licenses/README.md`) when the pinned versions in `scripts/versions.sh` change.
 
 ## Protocol and tests
 
@@ -58,11 +64,15 @@ measurements) and commit it with the work.
 ## Rhombus library
 
 - `rhombus/coop-lib` (collection `coop`) is the client library and `rhombus/coop` holds its tests
-  and Scribble docs, which are its reference. Install both as linked packages (`raco pkg install
-  --auto --link rhombus/coop-lib rhombus/coop`) and rebuild after edits with `raco setup --pkgs
-  coop coop-lib`.
-- Tests: `scripts/ci/test-rhombus.sh build/<preset>/coop` (or `COOP=<path> raco test
-  rhombus/coop/coop/tests`). Run them along with the Python suite when touching the protocol;
+  and Scribble docs, which are its reference; `rhombus/coop-hardened` only depends on the
+  hardened executables' packages. `coop-lib` depends on a package per platform holding the `coop`
+  executable (`coop-<platform>`), which `scripts/racket-binary-package.sh` makes. For
+  development, install local builds as those packages first (`scripts/link-dev-coop.sh
+  build/release/coop build/hardened/coop-hardened`), then the library as linked packages
+  (`raco pkg install --auto --link rhombus/coop-lib rhombus/coop`), and rebuild after edits
+  with `raco setup --pkgs coop coop-lib`.
+- Tests: `scripts/ci/test-rhombus.sh build/<preset>/coop` (or `COOP=<absolute path> raco test
+  rhombus/coop/coop/tests`; `raco test` changes directories). Run them along with the Python suite when touching the protocol;
   a protocol change means changing the library, its docs, `docs/protocol.md`, and
   `tests/coop_client.py` together.
 - Rhombus code follows the user's Rhombus style, and the docs their Scribble prose style (see

@@ -1,6 +1,7 @@
 // Process setup: LLVM's initialization and protection of the response stream, before serving
 // requests.
 
+#include "notices.h"
 #include "protocol.h"
 #include "server.h"
 
@@ -21,6 +22,24 @@
 using namespace llvm;
 
 namespace {
+
+cl::opt<bool> PrintLicenses(
+  "licenses",
+  cl::desc("Print the licenses of coop and of the software linked into it to stdout, then exit"));
+
+// Prints the license notices to the response stream (the real stdout), returning the process's
+// exit status.
+int printLicenses(int ResponseFd) {
+  raw_fd_ostream Out(ResponseFd, /*shouldClose=*/false);
+  Out << coop::licenseNotices();
+  Out.flush();
+  if (!Out.has_error())
+    return 0;
+  WithColor::error(errs(), "coop") << "can't print the licenses: " << Out.error().message()
+                                   << "\n";
+  Out.clear_error();
+  return coop::ExitStreamFailure;
+}
 
 // Makes a private duplicate of stdout for responses, then points file descriptor 1 at stderr, so
 // whatever LLVM (or anything else) prints to stdout lands on stderr instead of corrupting the
@@ -94,7 +113,9 @@ int main(int argc, char **argv) {
     argc, argv,
     "coop: Codegen Out Of Process\n\n"
     "  Answers requests on stdin with responses on stdout (see docs/protocol.md); its options\n"
-    "  are LLVM's own, which apply to every request.\n");
+    "  are LLVM's own, which apply to every request, plus -licenses.\n");
+  if (PrintLicenses)
+    return printLicenses(ResponseFd);
 
   return coop::serve(STDIN_FILENO, ResponseFd);
 }

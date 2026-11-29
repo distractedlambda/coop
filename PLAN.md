@@ -55,7 +55,8 @@ of every working session and updated at the end of it.
 ## Repository layout (draft)
 
 ```
-LICENSE, README.md, PLAN.md, CLAUDE.md
+LICENSE, README.md, PLAN.md, CLAUDE.md, RELEASING.md
+licenses/                           third-party license texts that `coop -licenses` prints
 CMakeLists.txt, CMakePresets.json   coop build; presets dev / test / release / hardened
 cmake/musl-toolchain.cmake          toolchain for fully static musl builds (LLVM and coop)
 cmake/release-toolchain.cmake       the release preset's toolchain (musl on Linux, else host)
@@ -66,10 +67,13 @@ tests/                              end-to-end tests (Python, stdlib only) and .
 scripts/build-llvm.sh               builds an LLVM install prefix (+ mimalloc for musl) per config
 scripts/make-musl-sysroot.sh        assembles the Alpine sysroot of musl builds
 scripts/versions.sh                 pinned LLVM, mimalloc, and Alpine versions and SHA-256s, and CI's clang
+scripts/racket-binary-package.sh    makes the Racket package of a coop executable
+scripts/link-dev-coop.sh            installs local builds as those packages, for development
 scripts/ci/                         CI steps that also run outside of GitHub Actions
 .github/workflows/ci.yml            CI
 rhombus/coop-lib/                   Rhombus client library (Racket package, collection `coop`)
 rhombus/coop/                       umbrella package: Rhombus tests and Scribble docs
+rhombus/coop-hardened/              depends on the hardened executables' packages
 .llvm/ (git-ignored)                downloads, sources, build trees, prefixes, sysroot
 ```
 
@@ -377,8 +381,17 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
     `ditto`; pinned with SHA-256s in `install-racket.sh`, not `versions.sh`, whose hash is in
     every LLVM cache key). If a `coop` job failed, there is no build to restore, so its `rhombus`
     job fails too. Nothing builds the Rhombus docs, which would need the full distribution.
+  - `packages` (one per platform; session 7 follow-up) restores the `release` and `hardened`
+    builds, makes the Rhombus library's packages (`scripts/ci/racket-packages.sh`; see
+    [Releases](#releases)), installs them into the pinned Rhombus release from a local catalog,
+    checks that `coop.Process` finds the bundled executables (`scripts/ci/check-bundled.rhm`),
+    and runs the library's tests against them (`scripts/ci/test-racket-packages.sh`). It
+    uploads the executables' packages from every platform and the source packages from x86_64
+    Linux.
+  - `release` (one, only for tags `v*`) needs all the others, downloads every artifact, and
+    makes a draft GitHub release (`scripts/ci/release.sh`); see [Releases](#releases).
   So a change to the Rhombus library alone runs only quick `llvm` and `coop` jobs (lookups, a
-  cache restore, uploads) before the `rhombus` jobs.
+  cache restore, uploads) before the `rhombus` and `packages` jobs.
 - Packages (`package.sh`): `<exe>-<arch>-<os>.tar.xz` (just the executable) and
   `<exe>-<arch>-<os>-debug.tar.xz` (just `<exe>.debug` or `<exe>.dSYM`, so extracting both into
   one directory puts the debug info where debuggers look), with `<arch>` `x86_64` or `aarch64`
@@ -418,6 +431,38 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   runner-image rollout changes Xcode between the two jobs of one run, the macOS `coop` job misses
   the cache; pin Xcode (`DEVELOPER_DIR`) if that happens.
 
+## Releases
+
+**[`RELEASING.md`](RELEASING.md) is the procedure** (since the session 7 follow-up); this is the
+design behind it.
+
+- Versions: coop's version (`CMakeLists.txt`, reported by `Info`) is also every Rhombus
+  package's, so it must be a valid Racket version (`0.1`, not `0.1.0`); the packages require it
+  of each other, and `scripts/ci/check-version.sh` checks that they agree (and that a release's
+  tag is `v<version>`).
+- A tag `v<version>` makes CI's `release` job create a draft GitHub release with the 12 archives,
+  the 9 Racket packages (each with its `.CHECKSUM`), and `SHA256SUMS`; the user publishes it.
+- Packages: `coop-lib` depends, with `#:platform`, on `coop-x86_64-linux`, `coop-aarch64-linux`,
+  and `coop-aarch64-macosx` (platforms as `system-library-subpath` names them), each holding the
+  `release` executable in a collection of the package's name; the optional `coop-hardened`
+  package depends on `coop-hardened-<platform>` the same way. `scripts/racket-binary-package.sh`
+  makes them (deps `base`; a license expression for coop and the third-party code). They are zip
+  archives (GitHub refuses files over 100 MB, so not git), and `raco pkg` keeps the executable
+  bit when it unpacks them. Every package, `coop-lib` and `coop` included, is served from the
+  latest release (`releases/latest/download/<package>.zip`), so a release moves them together.
+- `coop-lib` requires `base` 9.3 and `rhombus-lib` 1.1 (what CI tests), and the coop packages of
+  its own version. Raising the minimums needs version exceptions in the catalog for the dropped
+  Racket versions, pointing at the last release that supports them.
+- License notices: `coop -licenses` prints coop's `LICENSE` and the texts in `licenses/` that
+  apply to the build (LLVM, its regex library, xxHash, and Unicode data; musl and mimalloc in
+  musl builds), which CMake embeds at configure time; so a bare executable carries the notices
+  that LLVM's legacy license, the BSD licenses, the Unicode license, and MIT require of binary
+  copies.
+- Development installations: `coop-lib`'s platform dependency would make a full `raco setup`
+  fail before the packages are published, so `scripts/link-dev-coop.sh` installs local builds as
+  those packages (linked, with symbolic links to the executables). CI's `test-rhombus.sh`
+  installs `coop-lib` with `--deps force` instead.
+
 ## Rhombus library
 
 **The Scribble docs (`rhombus/coop/coop/scribblings/coop.scrbl`) are the authoritative reference**
@@ -431,8 +476,9 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   and the enums' encodings), `process.rhm` (`coop.Process` and the request codecs); `main.rhm`
   re-exports them. The library is `#lang rhombus/static`; the tests are dynamic Rhombus.
 - `coop.Process(~executable, ~hardened, ~args, ~stderr)`: the executable comes from
-  `~executable`, else `COOP` (`COOP_HARDENED` with `~hardened`), else `coop` (`coop-hardened`) on
-  `PATH`, made absolute once. The subprocess runs in a new process group under its own custodian
+  `~executable`, else `COOP` (`COOP_HARDENED` with `~hardened`), else the package for the
+  platform (`coop-<platform>`, or `coop-hardened-<platform>`, in a collection of the same name;
+  see [Releases](#releases)), else `coop` (`coop-hardened`) on `PATH`, made absolute once. The subprocess runs in a new process group under its own custodian
   (with `subprocess.current_custodian_mode` `#'kill`), a child of the custodian that was current
   when the `Process` was constructed, also for restarts that another thread's request triggers
   (otherwise shutting down that thread's custodian would kill a shared subprocess); once the
@@ -510,16 +556,8 @@ Defaults in bold are what sessions do until the user says otherwise.
    musl executables; see [Builds](#builds)).
 4. Is the GitHub repo public? Free `ubuntu-24.04-arm` runners and the larger free Linux runner
    sizes are for public repos. **Assume public.**
-5. Should CI also publish releases (e.g., attach artifacts to tags)? **Not yet**; artifacts only.
-   Proposed (2026-11-29, not yet agreed): pushing a `v*` tag runs the workflow, and a final
-   `release` job (the only one with `contents: write`) that needs all the others downloads the 12
-   archives and creates a draft GitHub release with them and a `SHA256SUMS` file (`gh release
-   create --draft`), for the user to publish by hand. The archives hold only the executable or its
-   debug info (the user's call: not even coop's `LICENSE`). Before publishing, the static
-   executables need the notices of mimalloc and musl (MIT, whose notices must accompany copies;
-   LLVM's license exception waives that for binaries, and libstdc++ and libgcc's runtime
-   exception has no such condition): proposed, embed them in the executable and print them with
-   a `--licenses` option, so a bare executable complies.
+5. ~~Should CI also publish releases?~~ (resolved 2026-11-29: yes, as drafts that the user
+   publishes; see [Releases](#releases).)
 6. ~~Should CI run the Rhombus library's tests?~~ (resolved 2026-11-29: yes, against all nine
    builds, in the `coop` jobs, with an official Rhombus release rather than nightly snapshots, at
    the user's request.)
@@ -540,20 +578,8 @@ Defaults in bold are what sessions do until the user says otherwise.
    would pass anyway. LLVM has no data-level pass registry besides the text grammar, so a
    structured alternative would be a preset (kind, level, tuning options) built through the C++
    API, plus text pipelines at extension points (as `opt -passes-ep-*` does) or after it.
-10. Should the Rhombus library vendor `coop`? **Not yet** (it finds `coop` through `COOP` or
-    `PATH`). Proposed (2026-11-29): platform-specific packages, the mechanism the package system
-    documents for native binaries. `coop-lib` depends on `coop-x86_64-linux`,
-    `coop-aarch64-linux`, and `coop-aarch64-macosx` with `#:platform` (matched against
-    `(system-type 'platform)`), so `raco pkg` installs only the matching one; each holds the
-    `release` executable in a shared collection directory, where `coop.Process` looks after `COOP`
-    and before `PATH`. `coop-hardened` gets its own three packages, behind an optional
-    `coop-hardened` package that depends on them the same way, so the default install isn't 3×
-    larger; `~hardened` without it fails with a message saying to install it (or set
-    `COOP_HARDENED`). The executables (118 and 148 MB) are too large for git (GitHub refuses files
-    over 100 MB), so the packages are zip archives that the release job builds and attaches to
-    the GitHub release, each with a `.CHECKSUM` file, and the catalog points at their
-    `releases/latest/download/...` URLs. `raco pkg` keeps Unix permissions when it unpacks zip
-    and tgz archives (checked in its source), so the executables stay executable.
+10. ~~Should the Rhombus library vendor `coop`?~~ (resolved 2026-11-29: yes, as a package per
+    platform, served from the latest release; see [Releases](#releases).)
 
 ## Roadmap
 
@@ -648,7 +674,10 @@ Each session should end with everything committed, building, and its tests passi
       and both test suites on x86_64 and macOS hosts, where they have never run.
 - [x] Follow-up: cache coop builds and run the Rhombus tests in jobs of their own against them, so
       that changes to the library alone don't rebuild coop; drop `LICENSE` from the archives.
-      (Waiting for the user's push.)
+- [x] Follow-up: embedded license notices (`coop -licenses`), the Rhombus library's packages with
+      bundled executables, their CI tests, and draft releases from tags (`RELEASING.md`).
+- [ ] User pushes and reports on both follow-ups; later, pushes a test tag to try the `release`
+      job, then makes the first release and registers the packages.
 
 ### Session 8: Rhombus library — `done`
 - [x] Packages, wire codec, `Process` class with lifecycle, locking, stderr draining, crash
@@ -976,3 +1005,37 @@ Each session should end with everything committed, building, and its tests passi
   Rehearsed here: `package.sh` (both modes) on the local `release` build, `coop-cache.sh` for all
   three configs (the LLVM keys are the same as before), `actionlint`, and `shellcheck`; the
   workflow itself needs a push.
+- **2026-11-29 (session 7, second follow-up)**: Releases, as the user asked after discussing the
+  design: see [Releases](#releases) and `RELEASING.md`. Decisions and findings:
+  - Every package in the catalog comes from the latest release's assets, `coop-lib` included:
+    with `coop-lib` from git, a fresh install would combine `main`'s library with the last
+    release's executable. Pinning releases in the catalog would need edits (by hand, or by CI
+    with the user's credentials) at every release, since a catalog entry has one source.
+  - coop's version became `0.1` (from `0.1.0`), because it is the packages' version and Racket
+    rejects `0.1.0`; the Python test checks for a valid Racket version.
+  - The license notices are embedded rather than shipped as files, so the archives hold only the
+    executable, as the user wanted. LLVM's license exception covers code compiled into a
+    program's object form, which isn't obviously how a tool linking LLVM's libraries uses LLVM,
+    so the LLVM license itself is included too (correcting this plan's earlier claim), as are the
+    notices of the third-party code in LLVM's Support library that coop links.
+  - `-licenses` writes to the real stdout (unlike `-help` and `-version`, which LLVM prints to
+    `outs()`, which stdout protection sends to stderr).
+  - Rehearsed here, with the Rhombus 1.1 (Racket 9.3) and 1.0 (Racket 9.2) releases, two fake
+    releases (0.1 requiring Racket 9.2, 0.2 requiring 9.3, built by `racket-packages.sh`), and a
+    local server standing in for GitHub's `latest` redirect and for pkgs.racket-lang.org:
+    1. 0.1 installs on both, with the matching executable package (and runs on Rhombus 1.0).
+    2. After publishing 0.2, while the catalog still has 0.1's checksums: a fresh install fails
+       with "unexpected checksum on package"; an update finds nothing.
+    3. Once the catalog has 0.2's checksums: Racket 9.3 updates to 0.2 (library and executable);
+       Racket 9.2's update is refused (it would need `base` 9.3; the message is "package
+       installed in a different scope", about `base`) and leaves 0.1 installed; a fresh install
+       on 9.2 fails.
+    4. With a version exception for 9.2 pointing at 0.1: a fresh install on 9.2 gets 0.1
+       (library, executable, and `coop-hardened`), an update there finds nothing, and 9.3 still
+       gets 0.2.
+    Also rehearsed: CI's `packages` steps in a clean copy of the repo against Rhombus 1.1 (all
+    124 Rhombus checks pass against the bundled executables, and the missing-`coop-hardened`
+    message appears without that package); all Python tests on `dev`, `test`, `release`, and
+    `hardened` (`-licenses` lists musl and mimalloc only in the musl builds); the Rhombus tests in
+    this machine's development Racket with the dev packages linked; `actionlint` and
+    `shellcheck`. The `release` job needs a tag push to run.

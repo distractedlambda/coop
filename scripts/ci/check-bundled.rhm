@@ -1,0 +1,41 @@
+#lang rhombus
+
+// Checks that `coop.Process` finds the executables that this platform's
+// packages bundle, rather than any other: the plain one, and the hardened one
+// if the command line says `hardened`, or else that a hardened process fails
+// with a message about the missing package. See test-racket-packages.sh.
+
+import:
+  coop
+  lib("racket/base.rkt") as rkt
+
+def platform = rkt.#{path->string}(rkt.#{system-library-subpath}(#false))
+
+fun check_bundled(hardened :: Boolean):
+  let name = if hardened | "coop-hardened" | "coop"
+  let package = name ++ "-" ++ platform
+  Closeable.let p = coop.Process(~hardened: hardened)
+  let path = rkt.#{path->string}(p.executable)
+  unless path.ends_with("/" ++ package ++ "/" ++ name)
+  | error("check-bundled: found " ++ path ++ ", not the `" ++ name
+            ++ "` of the `" ++ package ++ "` package")
+  println(name ++ " " ++ p.info().coop_version ++ ": " ++ path)
+
+fun check_no_hardened():
+  let message:
+    try:
+      coop.Process(~hardened: #true).close()
+      error("check-bundled: found a `coop-hardened` without its package")
+      ~catch e :: coop.Failure:
+        e.message
+  unless message.contains("the `coop-hardened` package installs it")
+  | error("check-bundled: unexpected message: " ++ message)
+  println("no coop-hardened: " ++ message)
+
+block:
+  let args = rkt.#{current-command-line-arguments}()
+  let hardened = args.length() == 1 && args[0] == "hardened"
+  check_bundled(#false)
+  if hardened
+  | check_bundled(#true)
+  | check_no_hardened()

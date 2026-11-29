@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Creates a draft GitHub release for a tag from the files in <dir> (CI's archives and Racket
+# packages), plus a SHA256SUMS file for them, for a maintainer to check and publish (see
+# RELEASING.md). Needs gh, with a token (GH_TOKEN) that may write the repository's contents.
+#
+# Usage: release.sh <tag> <dir>
+set -euo pipefail
+
+tag=${1:?usage: release.sh <tag> <dir>}
+dir=${2:?usage: release.sh <tag> <dir>}
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+
+"$repo/scripts/ci/check-version.sh" --tag "$tag"
+version=${tag#v}
+cd "$dir"
+rm -f SHA256SUMS
+files=(*)
+# Every archive the CI run makes: 12 of coop's, 6 binary and 3 source packages (each with its
+# .CHECKSUM).
+expected=$((12 + 2 * (6 + 3)))
+if [[ "${#files[@]}" != "$expected" ]]; then
+  echo "expected $expected files, found ${#files[@]}:" "${files[@]}" >&2
+  exit 1
+fi
+if command -v sha256sum >/dev/null; then sha256sum "${files[@]}" > SHA256SUMS; else shasum -a 256 "${files[@]}" > SHA256SUMS; fi
+
+notes=$(mktemp)
+trap 'rm -f "$notes"' EXIT
+cat > "$notes" <<END
+coop $version.
+
+- \`coop-<arch>-<os>.tar.xz\` holds the \`coop\` executable, and \`coop-hardened-<arch>-<os>.tar.xz\`
+  \`coop-hardened\`, which has LLVM's assertions and trapping UBSan. The \`-debug\` archives hold
+  their debug info; extract them in the same directory as the executable.
+- The \`.zip\` files are the Rhombus library's packages, which the package catalog serves from the
+  latest release: \`raco pkg install coop-lib\` (or \`coop\`, with the documentation), and
+  \`coop-hardened\` for the hardened executable.
+- \`coop -licenses\` prints the licenses of coop and of the software it contains.
+- \`SHA256SUMS\` has the SHA-256 of every file.
+END
+gh release create "$tag" --draft --verify-tag --title "coop $version" --notes-file "$notes" \
+  "${files[@]}" SHA256SUMS

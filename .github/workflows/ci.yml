@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # A tag v<version> makes a draft release (see RELEASING.md).
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
   # Weekly, so that every LLVM prefix in the cache is accessed at least once a week: GitHub evicts
@@ -220,3 +222,93 @@ jobs:
 
       - name: Run the tests
         run: scripts/ci/test-rhombus.sh "build/${{ matrix.config }}/$EXE"
+
+  # Makes the Rhombus library's packages (see scripts/ci/racket-packages.sh) from the coop jobs'
+  # release and hardened builds, installs them into an official Rhombus release from a local
+  # catalog, and runs the library's tests against the executables they bundle; then uploads them
+  # for the release job (the source packages from one platform only).
+  packages:
+    name: Racket packages (${{ matrix.os }})
+    needs: coop
+    # As for the rhombus jobs: a missing build fails a restore step.
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compute the release build's cache key
+        id: release-cache
+        run: scripts/ci/coop-cache.sh --config release
+
+      - name: Compute the hardened build's cache key
+        id: hardened-cache
+        run: scripts/ci/coop-cache.sh --config hardened
+
+      - name: Restore the release build
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.release-cache.outputs.key }}
+          path: ${{ steps.release-cache.outputs.paths }}
+          fail-on-cache-miss: true
+
+      - name: Restore the hardened build
+        uses: actions/cache/restore@v6
+        with:
+          key: ${{ steps.hardened-cache.outputs.key }}
+          path: ${{ steps.hardened-cache.outputs.paths }}
+          fail-on-cache-miss: true
+
+      - name: Install Racket and Rhombus
+        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
+
+      - name: Make the packages
+        run: >-
+          scripts/ci/racket-packages.sh --sources racket-sources --catalog "$RUNNER_TEMP/catalog"
+          racket-packages build/release/coop build/hardened/coop-hardened
+
+      - name: Test the packages
+        run: scripts/ci/test-racket-packages.sh "file://$RUNNER_TEMP/catalog"
+
+      - name: Upload the executables' packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: racket-packages-${{ matrix.os }}
+          path: racket-packages/
+          if-no-files-found: error
+
+      - name: Upload the source packages
+        if: matrix.os == 'ubuntu-24.04'
+        uses: actions/upload-artifact@v7
+        with:
+          name: racket-sources
+          path: racket-sources/
+          if-no-files-found: error
+
+  # For a tag v<version>, makes a draft GitHub release of everything the other jobs uploaded,
+  # once they have all passed, for the user to check and publish (see RELEASING.md).
+  release:
+    name: Release
+    needs: [coop, rhombus, packages]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the archives and packages
+        uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci/release.sh "$GITHUB_REF_NAME" release

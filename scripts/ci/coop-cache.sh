@@ -9,10 +9,10 @@
 # Usage: coop-cache.sh --config test|release|hardened
 #
 # The key covers everything that goes into a build or decides whether it passes: the LLVM prefix's
-# cache key (which covers the platform and the toolchain), coop's sources and build files, its
-# test suite, the scripts that check and package it, and the workflow. It doesn't cover the
-# Rhombus library, so changes to the library alone reuse the cached builds. Files count as
-# committed (or staged), which is all a CI checkout has.
+# cache key (which covers the platform and the toolchain), coop's sources and build files, the
+# license texts it embeds, its test suite, the scripts that check and package it, and the
+# workflow. It doesn't cover the Rhombus library, so changes to the library alone reuse the cached
+# builds. Files count as committed (or staged), which is all a CI checkout has.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -41,6 +41,7 @@ inputs=(
   CMakeLists.txt
   CMakePresets.json
   cmake
+  licenses
   src
   tests
   scripts/ci/check-executable.sh

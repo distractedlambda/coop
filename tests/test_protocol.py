@@ -1,6 +1,7 @@
 """Tests of the protocol's foundation: framing, error responses, process lifecycle, the command
 line, crash reporting, and the Info request."""
 
+import os
 import random
 import signal
 import struct
@@ -18,7 +19,8 @@ class InfoTest(CoopTestCase):
     def test_fields(self):
         info = self.coop.info()
         self.assertEqual(info["protocol_version"], PROTOCOL_VERSION)
-        self.assertRegex(info["coop_version"], r"^\d+\.\d+\.\d+")
+        # A valid Racket version, which the Rhombus packages' versions have to be.
+        self.assertRegex(info["coop_version"], r"^(0|[1-9]\d*)\.(0|[1-9]\d*)(\.[1-9]\d*)?$")
         self.assertRegex(info["llvm_version"], r"^23\.\d+\.\d+")
         for key in ("process_triple", "default_target_triple"):
             self.assertRegex(info[key], r"^[a-z0-9_]+-[^-]+-[^-]+", key)
@@ -165,6 +167,21 @@ class CommandLineTest(CoopTestCase):
         self.assertEqual(coop.proc.stdout.read(), b"")
         self.assertEqual(coop.close(), 0)
         self.assertIn("coop: Codegen Out Of Process", coop.stderr())
+
+    def test_licenses(self):
+        coop = self.start("-licenses")
+        notices = coop.proc.stdout.read().decode()
+        self.assertEqual(coop.close(), 0)
+        license_path = os.path.join(os.path.dirname(__file__), "..", "LICENSE")
+        with open(license_path, encoding="utf-8") as f:
+            self.assertIn(f.read(), notices)
+        for text in ("Apache License", "LLVM Exceptions", "Henry Spencer", "xxHash",
+                     "Unicode, Inc."):
+            self.assertIn(text, notices)
+        # Musl builds (the release and hardened presets on Linux) link mimalloc too.
+        musl = self.coop.info()["process_triple"].endswith("-musl")
+        self.assertEqual("Rich Felker" in notices, musl)
+        self.assertEqual("Daan Leijen" in notices, musl)
 
     def test_unknown_option(self):
         coop = self.start("-no-such-option")
