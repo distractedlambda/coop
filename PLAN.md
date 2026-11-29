@@ -332,7 +332,8 @@ Notes:
   output rather than by checked-in `.bc` files.
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
   instructions in assembly output, for several targets (x86_64, aarch64, riscv64, wasm32, at least).
-- `ctest` runs the Python suite; CI runs it against the `test`, `release`, and `hardened` builds.
+- `ctest` runs the Python suite; CI runs it and the Rhombus suite against the `test`, `release`,
+  and `hardened` builds on every platform.
 - The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 124 checks) that
   runs against the `coop` that `COOP` names: `COOP=build/test/coop raco test
   rhombus/coop/coop/tests`, or `scripts/ci/test-rhombus.sh build/test/coop`, which also installs
@@ -354,7 +355,14 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   which looks up its prefix in the cache and only builds and saves it on a miss; then (session 7)
   `coop`, one per (platform, config), which waits for all the `llvm` jobs but runs unless the run
   was cancelled (a missing prefix fails its restore step), restores its prefix, builds with the
-  config's preset, and runs the Python suite with `ctest`. For `release` and `hardened` it also
+  config's preset, and runs both test suites against it: the Python one with `ctest`, and the
+  Rhombus library's with `test-rhombus.sh`, after `install-racket.sh` installs the official
+  Rhombus 1.1 release's "Rhombus + Racket minimal" distribution (Racket 9.3, prebuilt
+  `rhombus-lib`, no docs; on macOS, copied out of the `.dmg` with `hdiutil` and `ditto`; pinned
+  with SHA-256s in `install-racket.sh`, not `versions.sh`, whose hash is in every LLVM cache key).
+  The checks and both suites run whenever the build succeeded, so one failure doesn't hide the
+  others' results; packaging needs them all to pass. Nothing builds the Rhombus docs, which
+  would need the full distribution. For `release` and `hardened` it also
   runs `scripts/ci/check-executable.sh` (Linux: no `PT_INTERP` or `PT_DYNAMIC`, a
   `.gnu_debuglink`, and coop's own DWARF in `<exe>.debug`; macOS: only `/usr/lib` and
   `/System/Library` libraries, a valid code signature after `strip`, and a `<exe>.dSYM` with the
@@ -377,12 +385,9 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
   317 MB, `hardened` 557 MB, the sysroot 63 MB, so the nine entries need about 3.5 GB of the 10 GB
   per-repository budget, leaving room for stale entries after a key change. If eviction or size
   still bites, switch to storing prefixes as release assets or OCI artifacts on GHCR.
-- `rhombus` (session 8): on `ubuntu-24.04` only, builds `coop` with the `dev` preset against
-  apt.llvm.org's `libLLVM` (`install-toolchain.sh --llvm-dev`), so it needs no cached prefix and
-  runs alongside the `llvm` jobs; installs the official Rhombus 1.1 release's "Rhombus + Racket
-  minimal" distribution (Racket 9.3, prebuilt `rhombus-lib`, no docs; pinned with SHA-256s in
-  `install-racket.sh`, not `versions.sh`, whose hash is in every LLVM cache key); and runs
-  `test-rhombus.sh`. It doesn't build the docs, which would need the full distribution.
+- Session 8's `rhombus` job (x86_64 Linux only, against a `dev` build with apt.llvm.org's
+  `libLLVM`) gave way in session 7 to running the Rhombus tests in every `coop` job, so CI no
+  longer builds the `dev` preset.
 - Concurrency: one run per ref; a newer run cancels an older one only for pull requests, since
   cancelling a run on `main` would throw away LLVM builds about to be cached.
 - Workflows are checked locally with `actionlint`, and shell scripts with `shellcheck`
@@ -488,9 +493,9 @@ Defaults in bold are what sessions do until the user says otherwise.
    Before publishing binaries, add third-party notices to the archives: they hold only coop's
    `LICENSE`, but the static executables also contain mimalloc and musl (MIT, whose notices must
    accompany copies) besides LLVM (whose license exception waives that for binaries).
-6. Should CI run the Rhombus library's tests? **Yes, on x86_64 Linux only** (the `rhombus` job,
-   since session 8, with an official Rhombus release rather than nightly snapshots, at the
-   user's request).
+6. ~~Should CI run the Rhombus library's tests?~~ (resolved 2026-11-29: yes, against all nine
+   builds, in the `coop` jobs, with an official Rhombus release rather than nightly snapshots, at
+   the user's request.)
 7. ~~How should CI do the release link, given that full LTO needs 17–21 GB?~~ (resolved
    2026-11-28: ThinLTO everywhere; it fits free runners and costs ~10–12% speed.)
 8. ~~Should the release build trade some checking for speed?~~ (resolved 2026-11-28: `-O2`
@@ -594,18 +599,20 @@ Each session should end with everything committed, building, and its tests passi
 - [x] Package `coop`, `coop-hardened`, and their debug info per platform
       (`scripts/ci/package.sh`) and upload the archives as artifacts.
 - [x] Fix the two tests that would fail on macOS (see the session log).
-- [ ] User pushes and reports; iterate until all nine `coop` jobs and the `rhombus` job pass.
+- [x] Run the Rhombus library's tests in every `coop` job too, in place of session 8's `rhombus`
+      job (the user's request), with `install-racket.sh` extended to macOS.
+- [ ] User pushes and reports; iterate until all nine `coop` jobs pass.
       First to look at: the macOS split debug info (`dsymutil` with ThinLTO's kept objects, and
       `strip` keeping the ad-hoc signature), never run before; the x86_64 musl sysroot with coop;
-      and the Python suite on x86_64 and macOS hosts, where it has never run.
+      and both test suites on x86_64 and macOS hosts, where they have never run.
 
-### Session 8: Rhombus library — `done` (CI job waiting for the user's push)
+### Session 8: Rhombus library — `done`
 - [x] Packages, wire codec, `Process` class with lifecycle, locking, stderr draining, crash
       detection and restart, and protocol-version check.
 - [x] One method per request kind with keyword arguments and decoded results.
 - [x] `raco test` suite against a built `coop`; Scribble docs.
 - [x] A CI job running the Rhombus tests (`rhombus`), rehearsed in an `ubuntu:24.04` container.
-- [ ] User pushes and reports on the `rhombus` job.
+      (Replaced in session 7 by running them in the `coop` jobs; see session 7's checklist.)
 
 ### Session 9: hardening and polish — `todo`
 - [ ] Fuzz the request decoder (libFuzzer, local only) and fix findings. Fuzz coop's decoding,
@@ -893,3 +900,10 @@ Each session should end with everything committed, building, and its tests passi
   - Rehearsed here: `check-executable.sh` and `package.sh` on the local `release` and `hardened`
     builds (and the former rejects the dynamically linked `test` build), and all 127 tests on
     `dev`, `test`, `release`, and `hardened`. The macOS paths of both scripts are untested.
+  - At the user's request, the `coop` jobs run the Rhombus library's tests too, against every
+    build, and the `rhombus` job (and `install-toolchain.sh --llvm-dev`, which only it used) is
+    gone. `install-racket.sh` takes the Apple silicon `.dmg` on macOS (its SHA-256 is the
+    release page's and matched a download; the image holds a relocatable `Racket v9.3` folder).
+    Rehearsed on this machine with the script's Racket 9.3 and Rhombus 1.1 (a copy of the repo and
+    a scratch `PLTUSERHOME`): all 124 checks pass against `test`, `release`, and `hardened`, in
+    8–11 s each, plus 3 s for the install.

@@ -69,8 +69,9 @@ jobs:
           df -h .
           du -sh .llvm/* 2>/dev/null || true
 
-  # Builds coop against each cached LLVM prefix and runs the test suite; release and hardened
-  # builds are also checked (static linking, split debug info) and uploaded.
+  # Builds coop against each cached LLVM prefix and runs both test suites against it (coop's own
+  # and the Rhombus library's); release and hardened builds are also checked (static linking,
+  # split debug info) and uploaded.
   coop:
     name: coop (${{ matrix.config }}, ${{ matrix.os }})
     needs: llvm
@@ -104,16 +105,29 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Build coop
+        id: build
         run: |
           cmake --preset ${{ matrix.config }}
           cmake --build --preset ${{ matrix.config }}
 
+      # The checks and the two test suites run whenever coop built, so that one failing doesn't
+      # hide what the others would find.
       - name: Check the executable
-        if: matrix.config != 'test'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.config != 'test' }}
         run: scripts/ci/check-executable.sh "build/${{ matrix.config }}/$EXE"
 
       - name: Run the tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: ctest --test-dir build/${{ matrix.config }} --output-on-failure
+
+      - name: Install Racket and Rhombus
+        id: racket
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
+
+      - name: Run the Rhombus library's tests
+        if: ${{ !cancelled() && steps.racket.outcome == 'success' }}
+        run: scripts/ci/test-rhombus.sh "build/${{ matrix.config }}/$EXE"
 
       - name: Package the executable
         id: package
@@ -136,27 +150,3 @@ jobs:
           path: ${{ steps.package.outputs.debug-archive }}
           archive: false
           if-no-files-found: error
-
-  # Tests the Rhombus library against a coop built with the dev preset and apt.llvm.org's libLLVM,
-  # so it needs none of the cached prefixes. x86_64 Linux only: the library has no platform-specific
-  # code, and coop's own test suite covers coop itself.
-  rhombus:
-    name: Rhombus library
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install the toolchain and LLVM
-        run: scripts/ci/install-toolchain.sh --llvm-dev
-
-      - name: Build coop
-        run: |
-          cmake --preset dev -DLLVM_DIR="$(llvm-config --cmakedir)"
-          cmake --build --preset dev
-
-      - name: Install Racket and Rhombus
-        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
-
-      - name: Run the tests
-        run: scripts/ci/test-rhombus.sh build/dev/coop
