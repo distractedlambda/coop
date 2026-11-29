@@ -5,6 +5,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/MC/MCSubtargetInfo.h"
+#include "llvm/IR/Module.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Target/TargetMachine.h"
@@ -114,6 +115,97 @@ Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef Default
   return RT;
 }
 
+namespace {
+
+StringRef relocModelName(Reloc::Model RM) {
+  switch (RM) {
+  case Reloc::Static:
+    return "static";
+  case Reloc::PIC_:
+    return "pic";
+  case Reloc::DynamicNoPIC:
+    return "dynamic-no-pic";
+  case Reloc::ROPI:
+    return "ropi";
+  case Reloc::RWPI:
+    return "rwpi";
+  case Reloc::ROPI_RWPI:
+    return "ropi-rwpi";
+  }
+  return "unknown";
+}
+
+StringRef codeModelName(CodeModel::Model CM) {
+  switch (CM) {
+  case CodeModel::Tiny:
+    return "tiny";
+  case CodeModel::Small:
+    return "small";
+  case CodeModel::Kernel:
+    return "kernel";
+  case CodeModel::Medium:
+    return "medium";
+  case CodeModel::Large:
+    return "large";
+  }
+  return "unknown";
+}
+
+// Whether a target supports a relocation model, as far as needed to keep LLVM from reporting a
+// fatal error (or asserting) for one it doesn't. Most targets treat the models they don't know as
+// one they do. ROPI and RWPI exist only on ARM (clang refuses them elsewhere, too).
+bool supportsRelocModel(const Triple &TT, Reloc::Model RM) {
+  if (RM == Reloc::ROPI || RM == Reloc::RWPI || RM == Reloc::ROPI_RWPI)
+    return TT.isARM() || TT.isThumb();
+  // PPCTargetMachine.cpp.
+  if (TT.isOSAIX())
+    return RM == Reloc::PIC_;
+  return true;
+}
+
+// Whether a target supports a code model. LLVM reports a fatal error for (or, on M68k, doesn't
+// handle) one that it doesn't; each target decides for itself in its TargetMachine.cpp, mostly
+// with getEffectiveCodeModel in CodeGenTargetMachineImpl.h, which rejects tiny and kernel. A few
+// models that targets accept fail assertions during code generation, and are rejected here too
+// (found by compiling a small module for every architecture with every model).
+bool supportsCodeModel(const Triple &TT, CodeModel::Model CM) {
+  switch (TT.getArch()) {
+  case Triple::aarch64:
+  case Triple::aarch64_be:
+  case Triple::aarch64_32:
+    return CM == CodeModel::Small || CM == CodeModel::Large ||
+           (CM == CodeModel::Tiny && TT.isOSBinFormatELF());
+  case Triple::x86:
+    // X86ISelLoweringCall.cpp asserts that the large model is only for 64-bit code.
+    return CM != CodeModel::Tiny && CM != CodeModel::Large;
+  case Triple::x86_64:
+    return CM != CodeModel::Tiny;
+  case Triple::ppc:
+  case Triple::ppcle:
+  case Triple::ppc64:
+  case Triple::ppc64le:
+    if (CM == CodeModel::Tiny || CM == CodeModel::Kernel)
+      return false;
+    // AIX has no medium model (PPCISelLowering.cpp), and PPCISelDAGToDAG.cpp asserts that 32-bit
+    // ELF code has only the small one.
+    if (TT.isOSAIX())
+      return CM != CodeModel::Medium;
+    return TT.isArch64Bit() || CM == CodeModel::Small;
+  case Triple::loongarch32:
+  case Triple::loongarch64:
+    return CM == CodeModel::Small || CM == CodeModel::Medium ||
+           (CM == CodeModel::Large && TT.isArch64Bit());
+  case Triple::m68k:
+    return CM != CodeModel::Kernel;
+  case Triple::xcore:
+    return CM == CodeModel::Small || CM == CodeModel::Large;
+  default:
+    return CM != CodeModel::Tiny && CM != CodeModel::Kernel;
+  }
+}
+
+} // namespace
+
 Expected<std::unique_ptr<TargetMachine>>
 createTargetMachine(const ResolvedTarget &RT, const TargetOptions &Options,
                     std::optional<Reloc::Model> RM, std::optional<CodeModel::Model> CM,
@@ -122,6 +214,14 @@ createTargetMachine(const ResolvedTarget &RT, const TargetOptions &Options,
   if (!T.hasTargetMachine())
     return requestError(ErrorCode::Unsupported,
                         formatv("target {0} has no code generator", T.getName()));
+  if (RM && !supportsRelocModel(RT.TheTriple, *RM))
+    return requestError(ErrorCode::Unsupported,
+                        formatv("'{0}' doesn't support the {1} relocation model",
+                                RT.TheTriple.str(), relocModelName(*RM)));
+  if (CM && !supportsCodeModel(RT.TheTriple, *CM))
+    return requestError(ErrorCode::Unsupported,
+                        formatv("'{0}' doesn't support the {1} code model", RT.TheTriple.str(),
+                                codeModelName(*CM)));
   std::unique_ptr<TargetMachine> TM(
     T.createTargetMachine(RT.TheTriple, RT.CPU, RT.Features, Options, RM, CM, OL));
   if (!TM)
@@ -129,6 +229,38 @@ createTargetMachine(const ResolvedTarget &RT, const TargetOptions &Options,
                         formatv("target {0} can't make a target machine for '{1}'", T.getName(),
                                 RT.TheTriple.str()));
   return std::move(TM);
+}
+
+Expected<std::unique_ptr<TargetMachine>>
+createTargetMachineForModule(const ResolvedTarget &RT, Module &M, const MachineOptions &Options) {
+  const Triple &TT = RT.TheTriple;
+  TargetOptions TO;
+  // What llc and clang do by default (see codegen::InitTargetOptionsFromCodeGenFlags), where it
+  // differs from TargetOptions' own defaults: .init_array rather than the long-obsolete .ctors
+  // (which musl, for one, doesn't run), and the triple's defaults for data sections and TLS.
+  TO.UseInitArray = true;
+  TO.FunctionSections = Options.FunctionSections.value_or(false);
+  TO.DataSections = Options.DataSections.value_or(TT.hasDefaultDataSections());
+  TO.EmulatedTLS = TT.hasDefaultEmulatedTLS();
+  TO.EnableTLSDESC = TT.hasDefaultTLSDESC();
+  TO.MCOptions.AsmVerbose = true;
+
+  // As LLVM's LTO does it (createTargetMachine in LTOBackend.cpp).
+  std::optional<Reloc::Model> RM = Options.RelocModel;
+  if (!RM && M.getModuleFlag("PIC Level"))
+    RM = M.getPICLevel() == PICLevel::NotPIC ? Reloc::Static : Reloc::PIC_;
+  std::optional<CodeModel::Model> CM = Options.CodeModel;
+  if (!CM)
+    CM = M.getCodeModel();
+  TO.MCOptions.ABIName = M.getTargetABIFromMD().str();
+
+  Expected<std::unique_ptr<TargetMachine>> TM =
+    createTargetMachine(RT, TO, RM, CM, Options.OptLevel);
+  if (!TM)
+    return TM.takeError();
+  if (std::optional<uint64_t> Threshold = M.getLargeDataThreshold())
+    (*TM)->setLargeDataThreshold(*Threshold);
+  return TM;
 }
 
 } // namespace coop

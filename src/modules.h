@@ -5,6 +5,7 @@
 #define COOP_MODULES_H
 
 #include "protocol.h"
+#include "target.h"
 #include "wire.h"
 
 #include "llvm/ADT/StringRef.h"
@@ -44,6 +45,13 @@ llvm::Error verify(const llvm::Module &M, const llvm::Twine &What);
 /// Gives \p M the triple and data layout of \p TM if it has none, and fails with target_mismatch
 /// if it has different ones.
 llvm::Error reconcileWithTarget(llvm::Module &M, const llvm::TargetMachine &TM);
+
+/// Sets up the target of a request that takes modules and a target spec: resolves \p Spec with
+/// \p M's triple as its default (failing with invalid_target_spec if neither has a triple),
+/// creates the TargetMachine for \p M (see createTargetMachineForModule), and reconciles \p M
+/// with it.
+llvm::Expected<std::unique_ptr<llvm::TargetMachine>>
+setUpTarget(llvm::Module &M, const TargetSpec &Spec, const MachineOptions &Options);
 
 } // namespace coop
 

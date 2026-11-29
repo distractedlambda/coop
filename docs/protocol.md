@@ -15,8 +15,7 @@ protocol **version 1**.
   go to any `coop` process of the same version, and a client may restart a process at any time.
 - `coop`'s command-line arguments go to LLVM's command-line option parser (`llvm::cl`), so a
   client can set LLVM's process-wide options, e.g. `-x86-asm-syntax=intel`; `coop -help` lists
-  them. Two of coop's own options are for development: `-coop-bench` (see `src/bench.cpp`) and
-  the hidden `-coop-test-hook` (see the tests).
+  them. coop's own one option, the hidden `-coop-test-hook`, is for its tests.
 - To shut `coop` down, close its stdin between requests: it exits with status 0.
 
 ### Exit statuses
@@ -97,13 +96,12 @@ too. A diagnostic of severity `error` normally comes with an error response.
 | 8 | `invalid_target_spec` | the target spec is invalid: a CPU or feature the target lacks, or no triple where one is needed |
 | 9 | `target_mismatch` | a module's triple or data layout conflicts with the target |
 | 10 | `invalid_pipeline` | an optimization pipeline doesn't parse |
-| 11 | `codegen_failure` | code generation failed |
-| 12 | `unsupported` | the target can't do what was asked (e.g., NVPTX can't emit object files) |
+| 11 | `codegen_failure` | code generation reported an error (e.g., invalid inline assembly) |
+| 12 | `unsupported` | the target can't do what was asked (e.g., NVPTX can't emit object files, x86-64 has no tiny code model) |
 | 13 | `optimization_failure` | an optimization pass reported an error |
 | 255 | `internal_error` | a bug in `coop` |
 
-Code 11 belongs to a request kind that doesn't exist yet; its exact use will be settled when that
-kind is implemented. The message is for humans, and its wording isn't part of the protocol.
+The message is for humans, and its wording isn't part of the protocol.
 
 ## Versioning
 
@@ -183,6 +181,39 @@ a triple gets the target's, and a module with a triple whose normalized form dif
 target's (normalized) triple is `target_mismatch`; likewise, a module without a data layout gets
 the target's, and a module with a data layout that differs from the target's (in meaning, not
 just in spelling) is `target_mismatch`.
+
+### Target machines
+
+`Optimize` and `Compile` carry out a request for a target with an LLVM `TargetMachine`, which
+they set up from the resolved target spec, the linked module, and (for `Compile`) the request's
+`codegen_options`, as follows.
+
+- The *relocation model* is the request's if it chooses one. Otherwise, as in LLVM's LTO, a
+  module with a `"PIC Level"` module flag gets the static model for level 0 and the PIC model
+  for any other level, and a module without one gets the target's default (e.g., static for
+  x86-64 Linux, PIC for x86-64 macOS).
+- Likewise, the *code model* is the request's if it chooses one, else the module's
+  (`"Code Model"` module flag), else the target's default.
+- The *ABI* (e.g., RISC-V's `lp64d` or LoongArch's `lp64s`) comes from the module's
+  `"target-abi"` module flag, as clang sets it, and so does the large-data threshold of x86-64's
+  medium code model (`"Large Data Threshold"`).
+- LLVM's other target options are what clang and llc use by default: constructors and
+  destructors go in `.init_array`/`.fini_array` (not `.ctors`), and the triple decides whether
+  thread-local storage is emulated (e.g., on OpenBSD and old Android) and whether TLS descriptors
+  are used (e.g., on AArch64).
+
+A relocation or code model that the target doesn't support is `unsupported`, whether it came from
+the request or from the module, instead of the fatal error that LLVM reports for one (which would
+crash `coop`). In LLVM 23:
+
+- the ROPI and RWPI relocation models (and both together) exist only for ARM and Thumb, and AIX
+  supports only PIC;
+- no target supports the tiny or kernel code models except as follows: AArch64 supports tiny (on
+  ELF only), small, and large; 32-bit x86 supports small, kernel, and medium; x86-64 supports
+  every model but tiny; LoongArch supports small, medium, and large (on 64-bit only); M68k
+  supports every model but kernel; XCore supports small and large; and PowerPC supports small,
+  medium, and large in 64-bit ELF code, only small in 32-bit ELF code, and small and large on
+  AIX.
 
 ## Request kinds
 
@@ -286,8 +317,9 @@ The modules are loaded as [above](#modules). The target is then chosen as follow
   with LLVM's target-independent defaults (e.g., for cost models), and nothing is reconciled.
 
 With a target, the module is reconciled with it as [above](#modules), and the pipeline runs with
-that target's `TargetMachine` (at the default code generation optimization level), so that
-target-specific analyses and passes are accurate.
+that target's `TargetMachine`, set up as [above](#target-machines) with the default code
+generation optimization level and no choices of its own, so that target-specific analyses and
+passes are accurate.
 
 The `options` say what to run:
 
@@ -325,7 +357,57 @@ passes that only work in particular combinations).
 
 The result is the module as bitcode, as LLVM 23 writes it, or as textual IR.
 
-### Reserved kinds
+### 5: `Compile`
 
-Kind 5 is reserved for `Compile`, which a later session of the plan adds (see `PLAN.md` for its
-draft). Until then, it is an unknown request kind.
+Compiles a module to an object file or to assembly, optionally running an optimization pipeline
+over it first.
+
+```
+request = modules                  modules
+          target_spec              target    -- the triple defaults to the primary module's
+          option<optimize_options> optimize  -- absent: no optimization pipeline
+          codegen_options          codegen
+result  = bytes                    output    -- an object file or assembly text
+
+codegen_options = u8           output_kind        -- 0 object | 1 assembly
+                  u8           opt_level          -- 0 none | 1 less | 2 default | 3 aggressive
+                  u8           reloc_model        -- 0 default | 1 static | 2 pic
+                                                     | 3 dynamic_no_pic | 4 ropi | 5 rwpi
+                                                     | 6 ropi_rwpi
+                  u8           code_model         -- 0 default | 1 tiny | 2 small | 3 kernel
+                                                     | 4 medium | 5 large
+                  option<bool> function_sections  -- default: false
+                  option<bool> data_sections      -- default: the triple's (true for Wasm and
+                                                     XCOFF, else false)
+```
+
+The modules are loaded as [above](#modules). The target is the spec's, resolved with the primary
+module's triple as the default; if the spec has no triple and the module has none either, the
+error is `invalid_target_spec`. The module is then reconciled with the target as
+[above](#modules), and the `TargetMachine` is set up as [above](#target-machines), so a
+relocation or code model of 0 (`default`) leaves the choice to the module or the target.
+
+If `optimize` is present, its pipeline then runs exactly as for `Optimize` (including
+`preserve`, which an empty pipeline still applies), with the same `TargetMachine` as code
+generation; this saves sending the optimized module back and forth when a client wants both.
+
+Then the target's code generator compiles the module (with LLVM's legacy pass manager, as llc
+does):
+
+- `output_kind` chooses an object file in the triple's object format (ELF, MachO, COFF, Wasm,
+  ...) or assembly in the target's syntax, as LLVM prints it with comments (as clang's `-S`
+  output has them). A target that can't emit the requested kind is `unsupported`; e.g., NVPTX
+  emits only assembly (PTX). LLVM's command-line options that change assembly apply, e.g.,
+  `-x86-asm-syntax=intel`.
+- `opt_level` is the code generator's optimization level (as in llc's `-O0` to `-O3`); it's
+  independent of the optimization pipeline's.
+- `function_sections` and `data_sections` put every function and every global variable in a
+  section of its own (e.g., `.text.name` and `.data.name` on ELF), so a linker can drop the unused
+  ones.
+
+Errors that the code generator reports as error diagnostics, e.g. an inline-assembly operand that
+no register satisfies or an instruction that the integrated assembler doesn't know, are
+`codegen_failure`, and the diagnostics carry the details. But LLVM reports a few problems with the
+module as fatal errors, which crash `coop` (see [exit statuses](#exit-statuses)): most notably,
+IR that the target's instruction selection can't handle (`LLVM ERROR: Cannot select: ...`), such
+as another target's intrinsic or thread-local variables on GPU targets.

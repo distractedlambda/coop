@@ -80,6 +80,9 @@ Error handleRequest(StringRef Body, wire::Writer &Result, std::vector<Diagnostic
   case static_cast<uint8_t>(RequestKind::Optimize):
     H = handleOptimize;
     break;
+  case static_cast<uint8_t>(RequestKind::Compile):
+    H = handleCompile;
+    break;
   default:
     return requestError(ErrorCode::UnknownRequestKind, formatv("unknown request kind {0}", Kind));
   }

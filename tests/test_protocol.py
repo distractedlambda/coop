@@ -125,7 +125,7 @@ class ErrorResponseTest(CoopTestCase):
         self.assertError(b"", ErrorCode.MALFORMED_REQUEST, "empty")
 
     def test_unknown_kinds(self):
-        for kind in (0, 5, 6, 99, 255):
+        for kind in (0, 6, 7, 99, 255):
             with self.subTest(kind=kind):
                 self.assertError(bytes([kind]), ErrorCode.UNKNOWN_REQUEST_KIND,
                                  rf"\b{kind}\b")

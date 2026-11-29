@@ -1,7 +1,6 @@
-// Process setup: LLVM's initialization, protection of the response stream, and the choice between
-// serving requests (the normal case) and the benchmark.
+// Process setup: LLVM's initialization and protection of the response stream, before serving
+// requests.
 
-#include "bench.h"
 #include "protocol.h"
 #include "server.h"
 
@@ -22,12 +21,6 @@
 using namespace llvm;
 
 namespace {
-
-cl::opt<unsigned> BenchRuns(
-  "coop-bench",
-  cl::desc("Instead of serving requests, optimize and compile the module on stdin this many "
-           "times, printing timings"),
-  cl::init(0));
 
 // Makes a private duplicate of stdout for responses, then points file descriptor 1 at stderr, so
 // whatever LLVM (or anything else) prints to stdout lands on stderr instead of corrupting the
@@ -100,7 +93,5 @@ int main(int argc, char **argv) {
     "  Answers requests on stdin with responses on stdout (see docs/protocol.md); its options\n"
     "  are LLVM's own, which apply to every request.\n");
 
-  if (BenchRuns != 0)
-    return coop::runBenchmark(BenchRuns);
   return coop::serve(STDIN_FILENO, ResponseFd);
 }

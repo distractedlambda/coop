@@ -11,7 +11,6 @@
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
-#include "llvm/Target/TargetOptions.h"
 
 #include <memory>
 #include <optional>
@@ -50,20 +49,11 @@ Error handleOptimize(RequestContext &Ctx) {
   // would.
   std::unique_ptr<TargetMachine> TM;
   if (Spec || !(*M)->getTargetTriple().empty()) {
-    TargetSpec S = Spec.value_or(TargetSpec());
-    if (!S.Triple && (*M)->getTargetTriple().empty())
-      return requestError(ErrorCode::InvalidTargetSpec,
-                          "the target spec has no triple, and neither does the module");
-    Expected<ResolvedTarget> RT = resolveTarget(S, (*M)->getTargetTriple().str());
-    if (!RT)
-      return RT.takeError();
-    Expected<std::unique_ptr<TargetMachine>> Made = createTargetMachine(
-      *RT, TargetOptions(), std::nullopt, std::nullopt, CodeGenOptLevel::Default);
+    Expected<std::unique_ptr<TargetMachine>> Made =
+      setUpTarget(**M, Spec.value_or(TargetSpec()), MachineOptions());
     if (!Made)
       return Made.takeError();
     TM = std::move(*Made);
-    if (Error E = reconcileWithTarget(**M, *TM))
-      return E;
   }
 
   if (Error E = optimize(**M, TM.get(), Options, Ctx.Diagnostics))

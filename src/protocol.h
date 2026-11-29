@@ -21,6 +21,7 @@ enum class RequestKind : uint8_t {
   ListTargets = 2,
   DescribeTarget = 3,
   Optimize = 4,
+  Compile = 5,
 };
 
 enum class Status : uint8_t {
@@ -120,6 +121,7 @@ llvm::Error handleInfo(RequestContext &Ctx);
 llvm::Error handleListTargets(RequestContext &Ctx);
 llvm::Error handleDescribeTarget(RequestContext &Ctx);
 llvm::Error handleOptimize(RequestContext &Ctx);
+llvm::Error handleCompile(RequestContext &Ctx);
 
 } // namespace coop
 

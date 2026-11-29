@@ -119,8 +119,8 @@ endif()
 #=== coop ==========================================================================================
 
 add_executable(coop
-  src/bench.cpp
   src/diagnostics.cpp
+  src/handlers/compile.cpp
   src/handlers/info.cpp
   src/handlers/optimize.cpp
   src/handlers/targets.cpp

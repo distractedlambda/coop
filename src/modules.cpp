@@ -122,4 +122,20 @@ Error reconcileWithTarget(Module &M, const TargetMachine &TM) {
   return Error::success();
 }
 
+Expected<std::unique_ptr<TargetMachine>> setUpTarget(Module &M, const TargetSpec &Spec,
+                                                     const MachineOptions &Options) {
+  if (!Spec.Triple && M.getTargetTriple().empty())
+    return requestError(ErrorCode::InvalidTargetSpec,
+                        "the target spec has no triple, and neither does the module");
+  Expected<ResolvedTarget> RT = resolveTarget(Spec, M.getTargetTriple().str());
+  if (!RT)
+    return RT.takeError();
+  Expected<std::unique_ptr<TargetMachine>> TM = createTargetMachineForModule(*RT, M, Options);
+  if (!TM)
+    return TM.takeError();
+  if (Error E = reconcileWithTarget(M, **TM))
+    return std::move(E);
+  return TM;
+}
+
 } // namespace coop

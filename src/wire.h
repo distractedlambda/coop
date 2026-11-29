@@ -48,6 +48,12 @@ public:
   llvm::StringRef string() { return bytes(); }
   /// Reads an option<T>'s tag; true means a T follows.
   bool optionTag();
+  /// Reads an option<bool>.
+  std::optional<bool> optionalBoolean() {
+    if (optionTag())
+      return boolean();
+    return std::nullopt;
+  }
   /// Reads a list<T>'s count, where every T takes at least \p MinElementSize bytes.
   uint32_t listCount(size_t MinElementSize = 1);
   /// Reads an enum, whose valid values are 0 to \p Max (inclusive) or 1 to \p Max (if

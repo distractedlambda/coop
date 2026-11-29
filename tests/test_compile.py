@@ -1,0 +1,455 @@
+"""Tests of the Compile request."""
+
+import struct
+
+from coop_client import (
+    CodeModel, CoopCrash, CoopError, Encoder, ErrorCode, OptLevel, OutputKind, RelocModel,
+    RequestKind, Severity, compile_body, encode_modules, encode_target_spec)
+from harness import CoopTestCase
+
+X86_64 = {"triple": "x86_64-unknown-linux-gnu"}
+ASM = OutputKind.ASSEMBLY
+
+# A function with something to compile, and a dso_local global whose address shows the relocation
+# and code models at work.
+ARITH = """
+define i32 @arith(i32 %x, i32 %y) {
+  %a = mul i32 %x, %y
+  %b = add i32 %a, 7
+  ret i32 %b
+}
+"""
+
+ADDRESS = """
+@h = dso_local global i32 0
+
+define ptr @address() {
+  ret ptr @h
+}
+"""
+
+# main calls helper, which the second module defines.
+MAIN = """
+declare i32 @helper(i32)
+
+define i32 @main(i32 %x) {
+  %y = call i32 @helper(i32 %x)
+  ret i32 %y
+}
+"""
+
+HELPER = """
+define i32 @helper(i32 %x) {
+  %y = mul i32 %x, 3
+  ret i32 %y
+}
+"""
+
+# An inline-asm operand that no register satisfies, which instruction selection reports as an
+# error diagnostic, and an instruction that the integrated assembler doesn't know.
+BAD_CONSTRAINT = """
+define i32 @f() {
+  %r = call i32 asm "", "={foo}"()
+  ret i32 %r
+}
+"""
+
+BAD_MNEMONIC = """
+define void @f() {
+  call void asm sideeffect "bogus_mnemonic %eax", ""()
+  ret void
+}
+"""
+
+# An AArch64 intrinsic, which the verifier accepts in any module, but which instruction selection
+# for x86-64 can't handle: LLVM reports a fatal error ("Cannot select").
+UNSELECTABLE = """
+declare i64 @llvm.aarch64.get.fpcr()
+
+define i64 @f() {
+  %v = call i64 @llvm.aarch64.get.fpcr()
+  ret i64 %v
+}
+"""
+
+
+def with_flags(ir, *flags):
+    """Adds module flags, given as metadata tuples' contents, to textual IR."""
+    names = ", ".join(f"!{i}" for i in range(len(flags)))
+    body = "".join(f"!{i} = !{{{flag}}}\n" for i, flag in enumerate(flags))
+    return f"{ir}\n!llvm.module.flags = !{{{names}}}\n{body}"
+
+
+def lines_with(text, *fragments):
+    return [line.strip() for line in text.splitlines() if any(f in line for f in fragments)]
+
+
+def address_code(text):
+    """The x86-64 instructions in ADDRESS's function that compute h's address."""
+    return lines_with(text, "%eax", "%rax")
+
+
+def elf_header(obj):
+    """(class, data, machine, flags) of an ELF file."""
+    assert obj[:4] == b"\x7fELF", obj[:16]
+    elf_class, data = obj[4], obj[5]
+    endian = "<" if data == 1 else ">"
+    (machine,) = struct.unpack_from(endian + "H", obj, 18)
+    (flags,) = struct.unpack_from(endian + "I", obj, 48 if elf_class == 2 else 36)
+    return elf_class, data, machine, flags
+
+
+EM_X86_64, EM_AARCH64, EM_RISCV = 62, 183, 243
+
+
+class OutputTest(CoopTestCase):
+    def test_object_formats(self):
+        cases = [
+            ("x86_64-unknown-linux-gnu", lambda o: elf_header(o)[:3] == (2, 1, EM_X86_64)),
+            ("aarch64-unknown-linux-gnu", lambda o: elf_header(o)[:3] == (2, 1, EM_AARCH64)),
+            ("aarch64_be-unknown-linux-gnu", lambda o: elf_header(o)[:3] == (2, 2, EM_AARCH64)),
+            ("riscv64-unknown-linux-gnu", lambda o: elf_header(o)[:3] == (2, 1, EM_RISCV)),
+            ("riscv32-unknown-elf", lambda o: elf_header(o)[:3] == (1, 1, EM_RISCV)),
+            # MachO: 64-bit magic, then the CPU type.
+            ("x86_64-apple-darwin", lambda o: o[:8] == b"\xcf\xfa\xed\xfe\x07\x00\x00\x01"),
+            ("arm64-apple-macosx14.0.0", lambda o: o[:8] == b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01"),
+            # COFF: the machine type comes first.
+            ("x86_64-pc-windows-msvc", lambda o: o[:2] == b"\x64\x86"),
+            ("aarch64-pc-windows-msvc", lambda o: o[:2] == b"\x64\xaa"),
+            ("wasm32-unknown-unknown", lambda o: o[:8] == b"\x00asm\x01\x00\x00\x00"),
+            ("spirv64-unknown-unknown", lambda o: o[:4] == struct.pack("<I", 0x07230203)),
+        ]
+        for triple, check in cases:
+            with self.subTest(triple=triple):
+                response = self.coop.compile([ARITH], target={"triple": triple})
+                self.assertTrue(check(response.result), response.result[:16])
+                self.assertEqual(response.diagnostics, [])
+
+    def test_assembly(self):
+        cases = [
+            ("x86_64-unknown-linux-gnu", ["arith:", "imull", "retq"]),
+            ("aarch64-unknown-linux-gnu", ["arith:", "madd\tw0, w0, w1, w8", "ret"]),
+            ("riscv64-unknown-linux-gnu", ["arith:", "addiw", "ret"]),
+            ("wasm32-unknown-unknown", ["arith:", "i32.mul", "end_function"]),
+            ("nvptx64-nvidia-cuda", [".visible .func  (.param .b32 func_retval0) arith(",
+                                     "mad.lo.s32"]),
+        ]
+        for triple, fragments in cases:
+            with self.subTest(triple=triple):
+                out = self.coop.compile(
+                    [ARITH], target={"triple": triple}, output_kind=ASM).result
+                for fragment in fragments:
+                    self.assertIn(fragment, out)
+
+    def test_object_has_symbols(self):
+        obj = self.coop.compile([ARITH, ADDRESS], target=X86_64).result
+        self.assertIn(b"arith\x00", obj)
+        self.assertIn(b"address\x00", obj)
+
+    def test_module_triple(self):
+        # A spec without a triple takes the module's.
+        ir = 'target triple = "aarch64-unknown-linux-gnu"\n' + ARITH
+        obj = self.coop.compile([ir]).result
+        self.assertEqual(elf_header(obj)[2], EM_AARCH64)
+
+    def test_cpu_and_features(self):
+        # Fused multiply-add needs a CPU or feature that has it.
+        fma = """
+        define double @f(double %a, double %b, double %c) {
+          %r = call double @llvm.fma.f64(double %a, double %b, double %c)
+          ret double %r
+        }
+        """
+        plain = self.coop.compile([fma], target=X86_64, output_kind=ASM).result
+        self.assertNotIn("vfmadd", plain)
+        for spec in ({"cpu": "haswell"}, {"features": "+fma"}):
+            with self.subTest(**spec):
+                out = self.coop.compile(
+                    [fma], target={**X86_64, **spec}, output_kind=ASM).result
+                self.assertIn("vfmadd", out)
+
+    def test_linking(self):
+        out = self.coop.compile([MAIN, HELPER], target=X86_64, output_kind=ASM).result
+        self.assertIn("main:", out)
+        self.assertIn("helper:", out)
+
+    def test_bitcode_input(self):
+        bc = self.coop.optimize([ARITH], output_format=0).result
+        obj = self.coop.compile([bc], target=X86_64).result
+        self.assertEqual(obj, self.coop.compile([ARITH], target=X86_64).result)
+
+    def test_deterministic(self):
+        first = self.coop.compile([ARITH, ADDRESS], target=X86_64).result
+        self.assertEqual(self.coop.compile([ARITH, ADDRESS], target=X86_64).result, first)
+
+    def test_asm_syntax_option(self):
+        # LLVM's command-line options apply to every request.
+        intel = self.start("-x86-asm-syntax=intel")
+        out = intel.compile([ARITH], target=X86_64, output_kind=ASM).result
+        self.assertIn(".intel_syntax", out)
+        self.assertIn("imul\tedi, esi", out)
+
+
+class OptionsTest(CoopTestCase):
+    def assembly(self, ir, target=X86_64, **options):
+        return self.coop.compile([ir], target=target, output_kind=ASM, **options).result
+
+    def test_opt_levels(self):
+        outputs = {level: self.assembly(ARITH, opt_level=level) for level in OptLevel}
+        # Only optimizing instruction selection folds the addition into a lea.
+        self.assertIn("addl\t$7, %eax", outputs[OptLevel.NONE])
+        self.assertIn("leal\t7(%rdi), %eax", outputs[OptLevel.DEFAULT])
+        self.assertIn("leal\t7(%rdi), %eax", outputs[OptLevel.AGGRESSIVE])
+
+    def test_reloc_models(self):
+        static = address_code(self.assembly(ADDRESS, reloc_model=RelocModel.STATIC))
+        pic = address_code(self.assembly(ADDRESS, reloc_model=RelocModel.PIC))
+        self.assertEqual(static, ["movl\t$h, %eax"])
+        self.assertEqual(pic, ["leaq\t.Lh$local(%rip), %rax"])
+        # Static is the default for x86-64 Linux; dynamic-no-pic means PIC for x86-64.
+        self.assertEqual(address_code(self.assembly(ADDRESS)), static)
+        self.assertEqual(
+            address_code(self.assembly(ADDRESS, reloc_model=RelocModel.DYNAMIC_NO_PIC)),
+            pic)
+
+    def test_reloc_model_from_module(self):
+        # As in LTO, the module's PIC level is the default, which the request can override.
+        ir = with_flags(ADDRESS, 'i32 8, !"PIC Level", i32 2')
+        self.assertEqual(address_code(self.assembly(ir)), ["leaq\t.Lh$local(%rip), %rax"])
+        self.assertEqual(address_code(self.assembly(ir, reloc_model=RelocModel.STATIC)),
+                         ["movl\t$h, %eax"])
+        not_pic = with_flags(ADDRESS, 'i32 8, !"PIC Level", i32 0')
+        self.assertEqual(address_code(self.assembly(not_pic)), ["movl\t$h, %eax"])
+
+    def test_code_models(self):
+        self.assertEqual(address_code(self.assembly(ADDRESS, code_model=CodeModel.LARGE)),
+                         ["movabsq\t$h, %rax"])
+        self.assertEqual(address_code(self.assembly(ADDRESS, code_model=CodeModel.SMALL)),
+                         ["movl\t$h, %eax"])
+        # Large code model from the module, overridden by the request.
+        ir = with_flags(ADDRESS, 'i32 1, !"Code Model", i32 4')
+        self.assertEqual(address_code(self.assembly(ir)), ["movabsq\t$h, %rax"])
+        self.assertEqual(address_code(self.assembly(ir, code_model=CodeModel.SMALL)),
+                         ["movl\t$h, %eax"])
+        # AArch64's tiny model addresses globals with a single adr.
+        aarch64 = {"triple": "aarch64-unknown-linux-gnu"}
+        tiny = self.assembly(ADDRESS, target=aarch64, code_model=CodeModel.TINY)
+        self.assertEqual(lines_with(tiny, "x0, "), ["adr\tx0, h"])
+
+    def test_sections(self):
+        default = lines_with(self.assembly(ADDRESS), ".section")
+        self.assertEqual(default, ['.section\t".note.GNU-stack","",@progbits'])
+        both = lines_with(
+            self.assembly(ADDRESS, function_sections=True, data_sections=True), ".section")
+        self.assertIn('.section\t.text.address,"ax",@progbits', both)
+        self.assertIn('.section\t.bss.h,"aw",@nobits', both)
+        functions = lines_with(
+            self.assembly(ADDRESS, function_sections=True, data_sections=False), ".section")
+        self.assertIn('.section\t.text.address,"ax",@progbits', functions)
+        self.assertFalse(any(".bss.h" in line for line in functions))
+
+    def test_init_array(self):
+        # Constructors go in .init_array, as clang puts them, not in .ctors.
+        ctor = """
+        @llvm.global_ctors = appending global [1 x { i32, ptr, ptr }]
+          [{ i32, ptr, ptr } { i32 65535, ptr @init, ptr null }]
+
+        define internal void @init() {
+          ret void
+        }
+        """
+        sections = lines_with(self.assembly(ctor), ".section")
+        self.assertIn('.section\t.init_array,"aw",@init_array', sections)
+
+    def test_emulated_tls(self):
+        # OpenBSD has no native TLS, so the triple's default is emulated TLS (as in clang).
+        tls = """
+        @t = thread_local global i32 0
+
+        define i32 @get() {
+          %v = load i32, ptr @t
+          ret i32 %v
+        }
+        """
+        self.assertNotIn("__emutls", self.assembly(tls))
+        openbsd = self.assembly(tls, target={"triple": "x86_64-unknown-openbsd"})
+        self.assertIn("__emutls_get_address", openbsd)
+
+    def test_target_abi_from_module(self):
+        # The RISC-V ABI comes from the module's target-abi flag, and shows in the ELF flags.
+        # EF_RISCV_FLOAT_ABI_DOUBLE is 4.
+        f = "define void @f() {\n  ret void\n}\n"
+        riscv = {"triple": "riscv64-unknown-linux-gnu", "features": "+f,+d"}
+        for abi, flags in (("lp64", 0), ("lp64d", 4)):
+            with self.subTest(abi=abi):
+                ir = with_flags(f, f'i32 1, !"target-abi", !"{abi}"')
+                obj = self.coop.compile([ir], target=riscv).result
+                self.assertEqual(elf_header(obj)[3], flags)
+
+    def test_ropi_rwpi_on_arm(self):
+        arm = {"triple": "thumbv7em-none-eabi"}
+        static = self.assembly(ADDRESS, target=arm, reloc_model=RelocModel.STATIC)
+        ropi_rwpi = self.assembly(ADDRESS, target=arm, reloc_model=RelocModel.ROPI_RWPI)
+        self.assertIn(".Lh$local(sbrel)", ropi_rwpi)
+        self.assertNotIn("sbrel", static)
+        for model in (RelocModel.ROPI, RelocModel.RWPI):
+            self.coop.compile([ADDRESS], target=arm, reloc_model=model)
+
+
+class OptimizeStepTest(CoopTestCase):
+    def test_optimize_and_compile(self):
+        options = {"pipeline": "default<O2>", "preserve": ["main"]}
+        out = self.coop.compile(
+            [MAIN, HELPER], target=X86_64, optimize=options, output_kind=ASM).result
+        # helper was inlined into main, then deleted.
+        self.assertIn("main:", out)
+        self.assertNotIn("helper", out)
+        self.assertIn("leal\t(%rdi,%rdi,2), %eax", out)
+
+    def test_without_optimize(self):
+        out = self.coop.compile([MAIN, HELPER], target=X86_64, output_kind=ASM).result
+        self.assertIn("callq\thelper", out)
+
+    def test_preserve_warning(self):
+        response = self.coop.compile(
+            [HELPER], target=X86_64, optimize={"preserve": ["helper", "missing"]})
+        self.assertEqual([d.severity for d in response.diagnostics], [Severity.WARNING])
+        self.assertIn("'missing'", response.diagnostics[0].message)
+
+    def test_invalid_pipeline(self):
+        with self.assertRaises(CoopError) as cm:
+            self.coop.compile([ARITH], target=X86_64, optimize={"pipeline": "bogus"})
+        self.assertEqual(cm.exception.code, ErrorCode.INVALID_PIPELINE)
+
+
+class ErrorTest(CoopTestCase):
+    def assertError(self, code, pattern, modules=(ARITH,), **kwargs):
+        with self.assertRaises(CoopError) as cm:
+            self.coop.compile(list(modules), **kwargs)
+        self.assertEqual(cm.exception.code, code)
+        self.assertRegex(cm.exception.message, pattern)
+        return cm.exception
+
+    def test_no_triple(self):
+        self.assertError(ErrorCode.INVALID_TARGET_SPEC, "no triple")
+
+    def test_unknown_target(self):
+        self.assertError(ErrorCode.UNKNOWN_TARGET, "bogus", target={"triple": "bogus-unknown-none"})
+
+    def test_target_mismatch(self):
+        ir = 'target triple = "aarch64-unknown-linux-gnu"\n' + ARITH
+        self.assertError(ErrorCode.TARGET_MISMATCH, "triple", modules=[ir], target=X86_64)
+
+    def test_invalid_cpu(self):
+        self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'bogus' isn't a CPU",
+                         target={**X86_64, "cpu": "bogus"})
+
+    def test_invalid_module(self):
+        self.assertError(ErrorCode.INVALID_MODULE, "module 2", modules=[ARITH, "garbage"],
+                         target=X86_64)
+
+    def test_no_object_files(self):
+        # NVPTX emits only assembly (PTX).
+        e = self.assertError(ErrorCode.UNSUPPORTED, "can't emit object files",
+                             target={"triple": "nvptx64-nvidia-cuda"})
+        self.assertEqual([d.severity for d in e.diagnostics], [Severity.ERROR])
+
+    def test_unsupported_code_models(self):
+        cases = [
+            ("x86_64-unknown-linux-gnu", CodeModel.TINY),
+            ("i386-unknown-linux-gnu", CodeModel.LARGE),
+            ("aarch64-unknown-linux-gnu", CodeModel.KERNEL),
+            ("aarch64-unknown-linux-gnu", CodeModel.MEDIUM),
+            ("aarch64-apple-macosx14.0.0", CodeModel.TINY),
+            ("riscv64-unknown-linux-gnu", CodeModel.TINY),
+            ("powerpc-unknown-linux-gnu", CodeModel.MEDIUM),
+            ("powerpc64-ibm-aix", CodeModel.MEDIUM),
+            ("wasm32-unknown-unknown", CodeModel.KERNEL),
+        ]
+        for triple, model in cases:
+            with self.subTest(triple=triple, model=model.name):
+                self.assertError(ErrorCode.UNSUPPORTED, f"the {model.name.lower()} code model",
+                                 target={"triple": triple}, code_model=model)
+
+    def test_unsupported_code_model_from_module(self):
+        ir = with_flags(ARITH, 'i32 1, !"Code Model", i32 0')  # tiny
+        self.assertError(ErrorCode.UNSUPPORTED, "tiny code model", modules=[ir], target=X86_64)
+
+    def test_unsupported_reloc_models(self):
+        for model in (RelocModel.ROPI, RelocModel.RWPI, RelocModel.ROPI_RWPI):
+            with self.subTest(model=model.name):
+                self.assertError(ErrorCode.UNSUPPORTED, "relocation model", target=X86_64,
+                                 reloc_model=model)
+        self.assertError(ErrorCode.UNSUPPORTED, "static relocation model",
+                         target={"triple": "powerpc64-ibm-aix"}, reloc_model=RelocModel.STATIC)
+
+    def test_bad_inline_asm_constraint(self):
+        for kind in OutputKind:
+            with self.subTest(kind=kind.name):
+                e = self.assertError(ErrorCode.CODEGEN_FAILURE, r"constraint '\{foo\}'",
+                                     modules=[BAD_CONSTRAINT], target=X86_64, output_kind=kind)
+                self.assertEqual([d.severity for d in e.diagnostics], [Severity.ERROR])
+
+    def test_bad_inline_asm_instruction(self):
+        e = self.assertError(ErrorCode.CODEGEN_FAILURE, "invalid instruction mnemonic",
+                             modules=[BAD_MNEMONIC], target=X86_64)
+        self.assertIn("bogus_mnemonic", e.diagnostics[0].message)
+        self.assertFalse(e.message.endswith("\n"))
+
+    def test_fatal_error_is_a_crash(self):
+        with self.assertRaises(CoopCrash) as cm:
+            self.coop.compile([UNSELECTABLE], target=X86_64)
+        self.assertNotEqual(cm.exception.returncode, 0)
+        self.assertIn("LLVM ERROR: Cannot select", cm.exception.stderr)
+        # A new process carries on (the protocol is stateless).
+        self.assertTrue(self.start().compile([ARITH], target=X86_64).result)
+
+
+class DecodingTest(CoopTestCase):
+    def assert_malformed(self, body, fragment=None):
+        with self.assertRaises(CoopError) as cm:
+            self.coop.request(body, None)
+        self.assertEqual(cm.exception.code, ErrorCode.MALFORMED_REQUEST)
+        if fragment:
+            self.assertIn(fragment, cm.exception.message)
+
+    def test_valid_body(self):
+        self.coop.request(compile_body([ARITH], target=X86_64), lambda d: d.bytes())
+
+    def test_no_modules(self):
+        self.assert_malformed(compile_body([], target=X86_64), "at least one module")
+
+    def test_invalid_enums(self):
+        # codegen_options ends with four enums and two absent option<bool>s.
+        for index, value, name in ((-6, 2, "output kind"), (-5, 4, "optimization level"),
+                                   (-4, 7, "relocation model"), (-3, 6, "code model")):
+            with self.subTest(name=name):
+                body = bytearray(compile_body([ARITH], target=X86_64))
+                body[index] = value
+                self.assert_malformed(bytes(body), f"invalid {name} {value}")
+
+    def test_invalid_option_bools(self):
+        # Without the two absent option<bool>s that end it.
+        body = compile_body([ARITH], target=X86_64)[:-2]
+        self.assert_malformed(body + b"\x01\x02\x00", "invalid bool 2")
+        self.assert_malformed(body + b"\x00\x01\x02", "invalid bool 2")
+        self.assert_malformed(body + b"\x03\x00", "invalid option tag 3")
+
+    def test_invalid_optimize_tag(self):
+        e = encode_modules(Encoder().u8(RequestKind.COMPILE), [ARITH])
+        encode_target_spec(e, **X86_64)
+        e.u8(2)
+        self.assert_malformed(e.build(), "invalid option tag 2")
+
+    def test_truncated(self):
+        body = compile_body(
+            [MAIN, HELPER], target={**X86_64, "cpu": "haswell"},
+            optimize={"pipeline": "default<O2>", "preserve": ["main"], "inliner_threshold": 50},
+            output_kind=ASM, reloc_model=RelocModel.PIC, code_model=CodeModel.SMALL,
+            function_sections=True, data_sections=False)
+        self.coop.request(body, lambda d: d.bytes())
+        for length in range(1, len(body)):
+            self.assert_malformed(body[:length])
+
+    def test_bytes_left_over(self):
+        self.assert_malformed(compile_body([ARITH], target=X86_64) + b"\x00", "1 bytes left over")

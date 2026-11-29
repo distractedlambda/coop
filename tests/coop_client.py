@@ -14,6 +14,7 @@ class RequestKind(enum.IntEnum):
     LIST_TARGETS = 2
     DESCRIBE_TARGET = 3
     OPTIMIZE = 4
+    COMPILE = 5
 
 
 class Severity(enum.IntEnum):
@@ -55,6 +56,37 @@ class ObjectFormat(enum.IntEnum):
 class OutputFormat(enum.IntEnum):
     BITCODE = 0
     TEXT = 1
+
+
+class OutputKind(enum.IntEnum):
+    OBJECT = 0
+    ASSEMBLY = 1
+
+
+class OptLevel(enum.IntEnum):
+    NONE = 0
+    LESS = 1
+    DEFAULT = 2
+    AGGRESSIVE = 3
+
+
+class RelocModel(enum.IntEnum):
+    DEFAULT = 0
+    STATIC = 1
+    PIC = 2
+    DYNAMIC_NO_PIC = 3
+    ROPI = 4
+    RWPI = 5
+    ROPI_RWPI = 6
+
+
+class CodeModel(enum.IntEnum):
+    DEFAULT = 0
+    TINY = 1
+    SMALL = 2
+    KERNEL = 3
+    MEDIUM = 4
+    LARGE = 5
 
 
 # Exit statuses.
@@ -248,6 +280,27 @@ def optimize_body(modules, link_only_needed=False, target=None, output_format=Ou
     return e.build()
 
 
+def encode_codegen_options(e, output_kind=OutputKind.OBJECT, opt_level=OptLevel.DEFAULT,
+                           reloc_model=RelocModel.DEFAULT, code_model=CodeModel.DEFAULT,
+                           function_sections=None, data_sections=None):
+    """Appends a codegen_options structure to an Encoder; None means absent."""
+    e.u8(output_kind).u8(opt_level).u8(reloc_model).u8(code_model)
+    e.option(function_sections, Encoder.bool)
+    e.option(data_sections, Encoder.bool)
+    return e
+
+
+def compile_body(modules, link_only_needed=False, target=None, optimize=None, **codegen):
+    """Encodes a Compile request; target is a dict of encode_target_spec's keyword arguments
+    (None for a spec without a triple, CPU, or features), optimize is None or a dict of
+    encode_optimize_options's, and codegen holds encode_codegen_options's."""
+    e = encode_modules(Encoder().u8(RequestKind.COMPILE), modules, link_only_needed)
+    encode_target_spec(e, **(target or {}))
+    e.option(optimize, lambda e, o: encode_optimize_options(e, **o))
+    encode_codegen_options(e, **codegen)
+    return e.build()
+
+
 def decode_target(d):
     return {"name": d.string(), "description": d.string(), "has_target_machine": d.bool()}
 
@@ -358,6 +411,15 @@ class Coop:
         text = kwargs.get("output_format", OutputFormat.TEXT) == OutputFormat.TEXT
         response = self.request(optimize_body(modules, **kwargs), Decoder.bytes)
         if text:
+            response.result = response.result.decode("utf-8", errors="replace")
+        return response
+
+    def compile(self, modules, **kwargs):
+        """Sends a Compile request (see compile_body) and returns its Response, whose result is
+        the output: bytes for an object file, str for assembly."""
+        assembly = kwargs.get("output_kind", OutputKind.OBJECT) == OutputKind.ASSEMBLY
+        response = self.request(compile_body(modules, **kwargs), Decoder.bytes)
+        if assembly:
             response.result = response.result.decode("utf-8", errors="replace")
         return response
 

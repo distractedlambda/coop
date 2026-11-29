@@ -20,16 +20,6 @@ using namespace llvm;
 
 namespace coop {
 
-namespace {
-
-std::optional<bool> readOptionalBool(wire::Reader &R) {
-  if (R.optionTag())
-    return R.boolean();
-  return std::nullopt;
-}
-
-} // namespace
-
 OptimizeOptions readOptimizeOptions(wire::Reader &R) {
   OptimizeOptions O;
   O.Pipeline = R.string();
@@ -41,9 +31,9 @@ OptimizeOptions readOptimizeOptions(wire::Reader &R) {
     for (uint32_t I = 0; I < Count; ++I)
       O.Preserve->push_back(R.string());
   }
-  O.LoopInterleaving = readOptionalBool(R);
-  O.LoopUnrolling = readOptionalBool(R);
-  O.MergeFunctions = readOptionalBool(R);
+  O.LoopInterleaving = R.optionalBoolean();
+  O.LoopUnrolling = R.optionalBoolean();
+  O.MergeFunctions = R.optionalBoolean();
   if (R.optionTag()) {
     int32_t Threshold = R.i32();
     // LLVM asserts that thresholds aren't negative; -1 means the default.
