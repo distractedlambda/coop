@@ -90,7 +90,7 @@ in incompatible ways.}
   the thread also copies everything it reads to
   @rhombus(echo).
 
-  Before the constructor returns, it sends an
+  Before the constructor returns, it sends a
   @rhombus(coop.Process.info) request to the new subprocess
   and checks that the subprocess speaks
   @rhombus(coop.protocol_version); if it doesn't, the
