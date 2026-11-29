@@ -333,7 +333,7 @@ Notes:
 - Compiled output is checked by object-file magic/format and by looking for expected symbols and
   instructions in assembly output, for several targets (x86_64, aarch64, riscv64, wasm32, at least).
 - `ctest` runs the Python suite; CI runs it against the `test`, `release`, and `hardened` builds.
-- The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 120 checks) that
+- The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 124 checks) that
   runs against the `coop` that `COOP` names: `COOP=build/test/coop raco test
   rhombus/coop/coop/tests`, or `scripts/ci/test-rhombus.sh build/test/coop`, which also installs
   the library if needed. `rhombus/coop/coop/tests/fake-coop.sh` stands in for a misbehaving `coop` (wrong protocol
@@ -397,7 +397,10 @@ weekly). It stays thin: the work happens in scripts that also run outside of Git
 - `coop.Process(~executable, ~hardened, ~args, ~stderr)`: the executable comes from
   `~executable`, else `COOP` (`COOP_HARDENED` with `~hardened`), else `coop` (`coop-hardened`) on
   `PATH`, made absolute once. The subprocess runs in a new process group under its own custodian
-  (with `subprocess.current_custodian_mode` `#'kill`); a thread drains stderr into a 64 KiB tail
+  (with `subprocess.current_custodian_mode` `#'kill`), a child of the custodian that was current
+  when the `Process` was constructed, also for restarts that another thread's request triggers
+  (otherwise shutting down that thread's custodian would kill a shared subprocess); once the
+  creator's custodian is shut down, requests fail. A thread drains stderr into a 64 KiB tail
   (and optionally echoes it to a port). The constructor and every restart send `Info` and check
   the protocol version against its frozen prefix.
 - One request at a time per process, by a semaphore; a request that escapes mid-exchange (e.g., a
@@ -817,7 +820,7 @@ Each session should end with everything committed, building, and its tests passi
 
 - **2026-11-29 (session 8)**: Rhombus library: `rhombus/coop-lib` (collection `coop`) and
   `rhombus/coop` (tests, Scribble docs), summarized under [Rhombus library](#rhombus-library);
-  120 `raco test` checks pass against `test`, `dev`, `release`, and `hardened` (3–4 s each).
+  124 `raco test` checks pass against `test`, `dev`, `release`, and `hardened` (3–4 s each).
   Decisions and findings:
   - Results are classes, and `optimize`/`compile` return `Optimized`/`Compiled` with the
     response's diagnostics; protocol enums are Rhombus `enum`s of symbols. Tri-state options use

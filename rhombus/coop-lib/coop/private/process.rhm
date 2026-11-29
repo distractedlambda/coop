@@ -217,6 +217,9 @@ class Process(
   private field running :: maybe(Running) = #false
   private field closed :: Boolean = #false
   private field lock :: Semaphore = Semaphore(1)
+  // Every subprocess's custodian is a child of the one that created the
+  // `Process`, whichever thread's request starts the subprocess.
+  private field parent :: Custodian = Custodian.current()
 
   constructor(
     ~executable: executable :: maybe(PathString) = #false,
@@ -232,7 +235,7 @@ class Process(
 
   property pid :: maybe(Nat):
     match running
-    | r :: Running: r.subp.pid
+    | r :: Running when !r.custodian.is_shutdown(): r.subp.pid
     | ~else: #false
 
   //----------------------------------------------------------------------------
@@ -248,7 +251,10 @@ class Process(
 
   // Starts a process and checks its protocol version.
   private method start() :~ Running:
-    let custodian = Custodian()
+    when parent.is_shutdown()
+    | throw_failure(
+        "coop: the custodian that created the process has been shut down")
+    let custodian = Custodian(~parent: parent)
     let r :~ Running:
       try:
         parameterize { Custodian.current: custodian,
@@ -329,6 +335,12 @@ class Process(
       fun ():
         when closed
         | throw_failure("coop: the process is closed")
+        // Only an ancestor shuts down a running subprocess's custodian.
+        match running
+        | r :: Running when r.custodian.is_shutdown():
+            running := #false
+        | ~else:
+            #void
         let r :~ Running = running || start()
         let mutable complete = #false
         let response:

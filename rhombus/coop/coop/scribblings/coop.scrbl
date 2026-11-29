@@ -81,14 +81,19 @@ in incompatible ways.}
   every request. @tt{coop -help} lists them.
 
   The subprocess runs in a fresh process group, under a
-  fresh @rhombus(Custodian) whose parent is the current
-  custodian, and that custodian kills it when shut down. A
-  thread continuously reads the subprocess's standard error
-  (which LLVM writes messages and crash reports to), so that
-  @tt{coop} can't block on a full pipe, and keeps its last
-  64 KiB for reporting crashes; if @rhombus(echo) is a port,
-  the thread also copies everything it reads to
-  @rhombus(echo).
+  fresh @rhombus(Custodian) that kills it when shut down,
+  and whose parent is the custodian that was current when
+  the @rhombus(coop.Process) was constructed; the same goes
+  for every subprocess that a later request starts,
+  whichever thread (and so whichever current custodian) the
+  request comes from. Once that custodian is shut down, the
+  subprocess is gone, and requests throw
+  @rhombus(coop.Failure, ~class). A thread continuously
+  reads the subprocess's standard error (which LLVM writes
+  messages and crash reports to), so that @tt{coop} can't
+  block on a full pipe, and keeps its last 64 KiB for
+  reporting crashes; if @rhombus(echo) is a port, the thread
+  also copies everything it reads to @rhombus(echo).
 
   Before the constructor returns, it sends a
   @rhombus(coop.Process.info) request to the new subprocess
@@ -629,7 +634,8 @@ because @tt{coop} keeps no state between requests).
   or of a @tt{coop} subprocess; in particular, for an
   executable that can't be found or run, for an executable
   that speaks another version of the protocol, for a request
-  to a closed @rhombus(coop.Process), and for a response
+  to a closed @rhombus(coop.Process) (or to one whose
+  creating custodian has been shut down), and for a response
   that doesn't decode as the protocol specifies (which means
   a bug in this library or in @tt{coop}).
 }

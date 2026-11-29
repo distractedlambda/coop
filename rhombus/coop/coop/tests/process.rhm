@@ -5,6 +5,7 @@
 import:
   coop
   rhombus/envvar
+  rhombus/custodian open
   rhombus/runtime_path
   rhombus/thread open
   "common.rhm" open
@@ -144,6 +145,33 @@ block:
   check:
     crash is_a coop.Crash ~is #true
   p.close()
+
+// A restart belongs to the custodian that created the `Process`, not to the one
+// of the thread whose request happened to start the new subprocess.
+block:
+  let p = coop.Process()
+  p.kill()
+  let other = Custodian()
+  let restarter = parameterize { Custodian.current: other }:
+    thread: p.info()
+  restarter.wait()
+  let pid = p.pid
+  other.shutdown_all()
+  check:
+    pid is_a Int ~is #true
+    p.info().protocol_version ~is coop.protocol_version
+    p.pid ~is pid
+  p.close()
+
+// Shutting down the creator's custodian kills the subprocess for good.
+block:
+  let owner = Custodian()
+  let p = parameterize { Custodian.current: owner }:
+    coop.Process()
+  owner.shutdown_all()
+  check:
+    thrown(fun (): p.info()).message
+    ~is "coop: the custodian that created the process has been shut down"
 
 //==============================================================================
 // Concurrency: requests from several threads take turns.
