@@ -64,6 +64,7 @@ cmake/ubsan-ignorelist.txt          UBSan ignore list for LLVM and coop alike
 src/                                coop's C++ sources
 docs/protocol.md                    authoritative wire-format spec
 tests/                              end-to-end tests (Python, stdlib only) and .ll inputs
+fuzz/                               coop-fuzz, a libFuzzer target, and its seed-corpus script
 scripts/build-llvm.sh               builds an LLVM install prefix (+ mimalloc for musl) per config
 scripts/make-musl-sysroot.sh        assembles the Alpine sysroot of musl builds
 scripts/versions.sh                 pinned LLVM, mimalloc, and Alpine versions and SHA-256s, and CI's clang
@@ -85,7 +86,9 @@ rhombus/coop-hardened/              depends on the hardened executables' package
   `...TargetMCs`, `...AsmPrinters`, `...AsmParsers` for inline asm), and forwards its own
   command-line arguments to `llvm::cl::ParseCommandLineOptions`. That gives clients a stateless way
   to set LLVM's global `cl::opt`s for a whole process (e.g., `-x86-asm-syntax=intel`) without any
-  per-request global state.
+  per-request global state. Some LLVM code writes to `cl::opt`s itself (session 9 found the SPIR-V
+  subtarget changing `-spirv-ext` per vendor), so `main` records the command-line values of those
+  options and `respond` resets them to those values before each request (`src/options.cpp`).
 - **stdout protection**: LLVM occasionally prints to `llvm::outs()`/stdout. At startup, `dup` fd 1
   to a private descriptor used only for responses, then `dup2` stderr onto fd 1, so stray output
   lands on stderr instead of corrupting the protocol stream.
@@ -132,8 +135,12 @@ rhombus/coop-hardened/              depends on the hardened executables' package
 - `protocol.{h,cpp}`: protocol constants (kinds, error codes, severities, exit statuses),
   `RequestError` (an `llvm::ErrorInfo` with an error code), and the handler interface
   (`RequestContext`: the request's reader, a writer for the result, the diagnostics list).
-- `server.{h,cpp}`: the request loop, dispatch by kind, response assembly, and the hidden
-  `-coop-test-hook` that misbehaves on purpose for the tests.
+- `server.{h,cpp}`: the request loop, dispatch by kind, response assembly (`respond`, which the
+  fuzzer calls too), and the hidden `-coop-test-hook` that misbehaves on purpose for the tests.
+- `options.{h,cpp}` (session 9): the `cl::opt`s that LLVM changes while working, recorded from the
+  command line and restored before each request.
+- `fuzzing.h` (session 9): what a `COOP_FUZZING` build (only `coop-fuzz`) substitutes for LLVM's
+  IR parsers and arbitrary pipelines; implemented in `fuzz/stand-ins.cpp`.
 - `modules.{h,cpp}`: decoding `modules`, loading, linking, verification, triple/data-layout
   reconciliation (session 4).
 - `optimize.{h,cpp}`: decoding `optimize_options`, internalizing, and running a pipeline, shared by
@@ -232,8 +239,9 @@ modules     = list<bytes> (primary first), bool link_only_needed
 
 ## Builds
 
-There are four build configurations, each a CMake preset paired with an LLVM install prefix built
-by `scripts/build-llvm.sh --config <name>` (default prefix `.llvm/<name>`; the presets look there,
+There are four build configurations (plus `fuzz`, which is `test` with the fuzzer; see
+[Testing](#testing)), each a CMake preset paired with an LLVM install prefix built by
+`scripts/build-llvm.sh --config <name>` (default prefix `.llvm/<name>`; the presets look there,
 and `-DCOOP_LLVM_PREFIX=` points them elsewhere). The script downloads the pinned LLVM source
 tarball (`llvm-project-<ver>.src.tar.xz` from the GitHub release; SHA-256 checked), configures,
 builds, and installs libraries, headers, and CMake exports only. CI and local development use the
@@ -340,6 +348,19 @@ Notes:
 - `ctest` runs the Python suite; CI runs it and the Rhombus suite against the `test`, `release`,
   and `hardened` builds on every platform (the Rhombus suite in jobs of its own, against cached
   builds).
+- Stress tests (`tests/test_stress.py`, session 9): frames larger than the 16 MiB that coop's
+  buffers keep, in both directions; 3000 functions, 300 linked modules, and 20000 diagnostics in
+  one request; and 330 rounds of every request kind in one process, checking that resident
+  memory doesn't grow after warming up (peak memory, on Linux, for the large requests, since
+  mimalloc returns freed memory lazily). About 4 s on `release` and 9 s on `test`.
+- Fuzzing (session 9; local only, not in CI): `coop-fuzz`, built by the `fuzz` preset (`test`
+  plus `COOP_FUZZ=ON`, with ASan and libFuzzer), runs `respond` in-process on each input and
+  checks that the response is well-formed per the spec and isn't `internal_error`. It swaps
+  LLVM's IR parsers for a fixed set of textual-IR stand-in modules (a module must be one byte
+  selecting one) and allows only a fixed set of pipelines, so that it stays in coop's code;
+  target specs, models, linking, optimization, and codegen are real. `fuzz/make-corpus.py`
+  writes ~1,200 seed requests and a dictionary; [`fuzz/README.md`](fuzz/README.md) has the
+  commands.
 - The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 124 checks) that
   runs against the `coop` that `COOP` names: `COOP=build/test/coop raco test
   rhombus/coop/coop/tests`, or `scripts/ci/test-rhombus.sh build/test/coop`, which also installs
@@ -543,6 +564,12 @@ design behind it.
 7. **Release-build performance. (Resolved.)** The original single release configuration was
    ~3.5× slower than an ordinary optimized LLVM on the benchmark: assertions ×2.0, `-Os` ×1.5,
    trapping UBSan ×1.5. Hence `-O2` everywhere and the separate `release`/`hardened` binaries.
+8. **LLVM's own state across requests.** coop's statelessness rests on LLVM keeping nothing
+   between requests beyond the `LLVMContext` and `TargetMachine` that coop drops. Session 9's
+   fuzzing found one exception (the SPIR-V subtarget writing to `-spirv-ext`, now undone before
+   each request); others would show up as fuzzer findings that don't reproduce alone, or as
+   results that change across `test_stress.py`'s rounds, which compare every response with the
+   first round's.
 
 ## Open questions
 
@@ -689,14 +716,18 @@ Each session should end with everything committed, building, and its tests passi
 - [x] A CI job running the Rhombus tests (`rhombus`), rehearsed in an `ubuntu:24.04` container.
       (Replaced in session 7 by running them in the `coop` jobs; see session 7's checklist.)
 
-### Session 9: hardening and polish — `todo`
-- [ ] Fuzz the request decoder (libFuzzer, local only) and fix findings. Fuzz coop's decoding,
-      not LLVM's bitcode reader, which is known not to be robust (session 4).
-- [ ] Stress tests: large modules, many requests per process, memory staying flat across requests.
-- [ ] README usage documentation; revisit this plan's backlog.
+### Session 9: hardening and polish — `done`
+- [x] Fuzz the request decoder (libFuzzer, local only) and fix findings. Fuzz coop's decoding,
+      not LLVM's bitcode reader, which is known not to be robust (session 4). (`coop-fuzz` covers
+      all of request handling, with stand-ins for LLVM's IR parsers; its findings, all fixed, are
+      in the session log.)
+- [x] Stress tests: large modules, many requests per process, memory staying flat across requests.
+- [x] README usage documentation; revisit this plan's backlog.
 
 ### Backlog (unscheduled ideas)
-- Optimization remarks returned in responses; pass timing/statistics.
+- Pass timing and statistics in responses. (Optimization remarks already come back as
+  diagnostics when coop's command line enables them, e.g. `-pass-remarks=inline`; choosing them
+  per request would be new.)
 - Several outputs from one `Compile` (e.g., object + assembly).
 - More `codegen_options` when a client needs them: float ABI, exception model, emulated TLS, split
   DWARF, stack-size sections, `-mtune`-style tuning CPU. Until then, LLVM's defaults for the
@@ -707,6 +738,21 @@ Each session should end with everything committed, building, and its tests passi
 - Find out why `release` is ~12% slower than Fedora's `libLLVM` on the benchmark (session 1);
   consider PGO for the release LLVM builds, trained on a representative workload.
 - More hosts (x86_64 macOS, Windows).
+- Memory after large requests (session 9): mimalloc keeps freed memory for a while, so a musl
+  `coop` that handled a 24 MiB module stays at ~230 MB resident (`MIMALLOC_PURGE_DELAY=0`: 134 MB;
+  glibc's `test` build: 137 MB) until later requests reuse it. Bounded and not growing, so left
+  alone; if clients keep many idle processes, call `mi_collect` after a large request, or set
+  mimalloc's purge options at startup.
+- More fuzzing: a structure-aware mutator (decode, mutate fields, re-encode) instead of byte
+  mutations guided by a dictionary; fuzzing LLVM's pipeline-text parser through coop (a short
+  unguided run against the system LLVM found nothing); triples beyond session 9's sweep of
+  architecture × OS × object format (vendors, environments, versions, subarchitectures).
+- `DescribeTarget`'s CPU list for RISC-V includes the other XLEN's CPUs and those only for
+  tuning, which a target spec for that triple can't use (session 9); it could leave them out, or
+  mark them.
+- The Rhombus library's "not done" list: a pool of processes for parallel clients; a timeout
+  per request (a pass that never finishes hangs a process today); optionally retrying a request
+  that crashed `coop` on `coop-hardened`, to turn a crash into a message.
 
 ## Session log
 
@@ -1081,3 +1127,78 @@ Each session should end with everything committed, building, and its tests passi
   (installing Racket, running the library's tests) run before the draft is created. Now only the
   step that runs `gh` gets it (`GH_TOKEN`). `ci.yml` is one of `coop-cache.sh`'s inputs, so the
   next run rebuilds coop (not LLVM). Checked with `actionlint`.
+- **2026-12-02 (session 9)**: Hardening and polish. Decisions and findings:
+  - **Fuzzing.** `coop-fuzz` (the `fuzz` preset: `test` plus `COOP_FUZZ=ON`, ASan, libFuzzer;
+    coverage instruments coop's sources only) feeds each input to `respond`, extracted from the
+    request loop for it, and checks the response against the spec. To keep the fuzzer in coop's
+    code rather than LLVM's IR parsers (the trusted-client non-goal), a `COOP_FUZZING` build
+    takes a module only as one byte selecting one of 14 textual-IR stand-ins
+    (`fuzz/stand-ins.cpp`: linking conflicts, module flags, Mach-O, wasm, an unverifiable module,
+    bad inline asm, mismatched layouts, ...) and runs only an allowlist of pipelines; target
+    specs, models, linking, optimization, and codegen are real. `fuzz/make-corpus.py` encodes
+    ~1,160 seed requests with `tests/coop_client.py`, plus a dictionary whose words also come with
+    a `u32` length in front. libFuzzer's `-fork` mode crashed inside libFuzzer
+    (`secondsSinceProcessStartUp`) on its first run here, so the README uses `-jobs`/`-workers`.
+    Rate: ~11k requests/s per worker, ~600 MB resident each.
+  - **Findings, all fixed**, with tests and spec changes, following session 5's policy (coop
+    rejects request-level inputs that LLVM would assert on or report a fatal error for):
+    - Round 1 (seconds, 7 crashes): `Os`/`Oz` anywhere in a pipeline (LLVM 23's
+      `parseOptLevel` reports a fatal usage error; now `invalid_pipeline` with advice to use `O2`
+      and `optsize`/`minsize`); ROPI/RWPI outside ARM/Thumb ELF; a module's `"target-abi"` from
+      another target (ARM, MIPS, PowerPC, and RISC-V assert on ABI names they don't know; now
+      per-target rules, plus RISC-V's ILP32E or RV32E with D); AMDGPU subarchitectures that don't
+      exist or don't match the CPU (fatal errors); and SPIR-V and ARM triples that LLVM can't
+      target. For the last, a sweep (`scratchpad/sweep_formats.py`, not kept) compiled every
+      architecture with a `TargetMachine` × 9 OSes × 9 object formats in the environment, in
+      fresh processes: 2,295 of 3,888 triples crashed, never with the OS's default format and in
+      2,227 of 2,968 with another one. coop now allows a non-default format only where it worked
+      (ELF for x86 and AArch64, Mach-O for ARM/Thumb and little-endian AArch64), plus rules for
+      big-endian ARM on Windows/Darwin and PowerPC on Darwin and little-endian AIX: 0 crashes
+      after. ARM architecture names that LLVM's ARM parser doesn't know are rejected too.
+    - Round 2 (15 min, 7 workers, 7 crashes): `inliner_threshold`s above ~1.3 million overflow
+      `int` arithmetic in LLVM's inline cost analysis (×11 for AMDGPU and NVPTX, then the 150%
+      vector bonus); the protocol now caps it at 1,000,000 (`malformed_request`). And one crash
+      that didn't reproduce alone: LLVM's SPIR-V subtarget writes to the global `-spirv-ext`
+      option (adding Intel's extensions, or replacing it with AMD's), so one SPIR-V request
+      changed later ones' output and could make them fail ("Unable to meet SPIR-V requirements").
+      `respond` now resets such options to their command-line values (`src/options.cpp`).
+    - Round 3 (15 min, ~6.6M requests per worker; 2 crashes): ARM-mode triples for
+      Windows (`armv8-...-windows-msvc`). LLVM disables ARM mode on Windows, so a leaf function
+      gets a `codegen_failure` but a prologue makes frame lowering report a fatal error ("No SEH
+      Opcode for instruction STMDB_UPD"); the sweep had missed it with its leaf-only module.
+      Now `unsupported` (clang spells these `thumbv7-...`). M-profile ARM-mode triples
+      (`armv7m-none-eabi`) switch to Thumb themselves and work.
+    - Round 4 (15 min, ~7.6M requests per worker; 1 crash): `+xqci` on riscv64 ("'xqci' is
+      only supported for 'rv32'"). LLVM's RISC-V code generator reports fatal errors for a CPU
+      and features that don't make a valid ISA for the triple, which turned out to be a class:
+      of the 59 CPUs that `DescribeTarget` lists for RISC-V, 40 crashed `Compile` on riscv32 and
+      22 on riscv64 (each the other XLEN's CPUs, plus 4 CPUs only for tuning, like `rocket`,
+      which make neither). `resolveTarget` now checks the XLEN and parses the ISA with
+      `RISCVISAInfo` the way the code generator does, so all three request kinds answer
+      `invalid_target_spec`; the other 19 and 37 CPUs still compile.
+    - Round 5 (15 min, 7 workers, on the build with all of the above): no findings in ~45M
+      requests (5.6–7.2M per worker); coverage of coop's code leveled off at 1,575 edges, and
+      the corpus holds ~1,850 inputs. The rounds kept finding target-spec combinations that
+      crash LLVM's code generators, though, so longer runs and the backlog's fuzzing ideas are
+      likely to find more.
+  - **Stress tests** (`tests/test_stress.py`): 24 MiB frames both ways (above the 16 MiB that
+    buffers keep), 3000 functions, 300 linked modules, 20,000 diagnostics, and 330 rounds of all
+    request kinds (each round's results compared with the first's). Resident memory after 30
+    warm-up rounds and after 300 more: `test` 89/89 MB, `release` 76/76, `hardened` 102/102,
+    `dev` 61/61. After one 24 MiB round trip: 137, 230, 256, and 110 MB; mimalloc (the musl
+    builds) purges lazily, so current RSS is noisy there (`MIMALLOC_PURGE_DELAY=0` gives 134 MB),
+    and the large-frame test compares peak RSS instead, which steps up ~30 MB once in the second
+    round (352 → 382 MB on `test`) and then stays flat through round 8. On `hardened`, 3000
+    functions optimize in 0.27 s and compile in 0.76 s; the 24 MiB module, 0.59 and 0.28 s. The
+    suite takes 3.4–8.7 s depending on the build.
+  - **README**: getting coop (the release archives, `coop` vs. `coop-hardened`), the command
+    line, the request kinds, what coop does and doesn't check, a Rhombus example (run here), and
+    building. The backlog is revisited (remarks already exist; new items for memory after large
+    requests, more fuzzing, and the library's open items), and a risk added for LLVM's own state
+    across requests.
+  - Another session working in this checkout committed this session's uncommitted files along
+    with its own change ("Don't leave the job's token in CI's checkouts"); the commit was split
+    back into its own change and this session's, and this session committed promptly after.
+  - Tests: 144 Python tests and 124 Rhombus checks pass on `test`, `release`, and `hardened`
+    (Python also on `dev`). Nothing here changes `llvm-cache.sh`'s inputs, so CI rebuilds coop
+    but not LLVM.
