@@ -13,6 +13,9 @@ on:
   schedule:
     - cron: '23 4 * * 1'
 
+# Only the release job may write, and only its step that runs gh gets the token (as GH_TOKEN):
+# every checkout leaves out the token (persist-credentials), which nothing uses (nothing pushes),
+# so that the release job's other steps can't reach it either.
 permissions:
   contents: read
 
@@ -36,6 +39,8 @@ jobs:
         config: [test, release, hardened]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Compute the cache key
         id: cache
@@ -94,6 +99,8 @@ jobs:
       EXE: ${{ matrix.config == 'hardened' && 'coop-hardened' || 'coop' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Compute the cache key
         id: coop-cache
@@ -206,6 +213,8 @@ jobs:
       EXE: ${{ matrix.config == 'hardened' && 'coop-hardened' || 'coop' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Compute coop's cache key
         id: cache
@@ -241,6 +250,8 @@ jobs:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Compute the release build's cache key
         id: release-cache
@@ -304,6 +315,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download the archives and packages
         uses: actions/download-artifact@v8

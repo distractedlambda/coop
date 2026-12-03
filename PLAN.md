@@ -1075,3 +1075,9 @@ Each session should end with everything committed, building, and its tests passi
   with a stub `gh`, and CI's package test on the unpacked archive, from a clean copy of the
   repository, in the Rhombus 1.1 release (installs, `check-bundled.rhm`, all 124 checks pass);
   `racket-packages.sh --catalog` still writes the same entries; `shellcheck` and `actionlint`.
+- **2026-12-02 (checkout credentials)**: Every `actions/checkout` sets `persist-credentials:
+  false`. By default it leaves the job's token on disk for later `git` commands, which nothing
+  here uses; in the `release` job that token can write, and the catalog archive's test steps
+  (installing Racket, running the library's tests) run before the draft is created. Now only the
+  step that runs `gh` gets it (`GH_TOKEN`). `ci.yml` is one of `coop-cache.sh`'s inputs, so the
+  next run rebuilds coop (not LLVM). Checked with `actionlint`.
