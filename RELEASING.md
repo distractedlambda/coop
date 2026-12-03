@@ -33,8 +33,12 @@ the previous release's version by mistake.
    - the Racket packages `coop-<platform>.zip` and `coop-hardened-<platform>.zip` (one per
      platform, holding the executable), and `coop-lib.zip`, `coop.zip`, and `coop-hardened.zip`,
      each with the `.CHECKSUM` file that the package system reads;
+   - `coop-catalog-<name>.tar` (`<name>` is the tag without its `v`), a local catalog of all
+     those packages that works wherever it's unpacked (see its `README.txt`), for trying a
+     release with one download; the job installs from it and runs the library's tests first;
    - `SHA256SUMS`.
-3. Check the draft (e.g., download an archive and run `coop -licenses`), then publish it. Drafts
+3. Check the draft (e.g., download an archive and run `coop -licenses`, or install the packages
+   from `coop-catalog-<name>.tar`), then publish it. Drafts
    (and prereleases) are invisible to `releases/latest`, so nothing changes for users before this.
 4. The catalog notices the new assets when it next checks each package's source. Until it has
    checked a package, its recorded checksum is the previous release's, so installing that package
@@ -79,7 +83,11 @@ Register the nine packages on pkgs.racket-lang.org, each with the source
   pinned Rhombus release from a local catalog, checks that `coop.Process` finds the bundled
   executables, and runs the library's tests against them (`scripts/ci/test-racket-packages.sh`).
 - `racket-packages.sh --catalog <dir>` writes such a catalog anywhere, for trying packages by
-  hand with `raco pkg install --catalog file://<dir> coop-lib` (use a scratch `PLTUSERHOME`).
+  hand with `raco pkg install --catalog file://<dir>/ coop-lib` (use a scratch `PLTUSERHOME`).
+- A draft's `coop-catalog-<name>.tar` is the same for every platform at once:
+  `raco pkg install --catalog "file://$PWD/" --auto coop-lib` in the unpacked directory.
+  `scripts/ci/catalog-archive.sh <tag> <dir>` makes one from a directory of packages (e.g.,
+  this machine's, from `racket-packages.sh`, for trying them elsewhere).
 - To rehearse what the catalog does across releases, serve fake releases and a catalog over HTTP:
   catalog entries are files `pkg/<name>` holding a hash table with `source`, `checksum`, and
   optionally `versions`, and a server that redirects `releases/latest/download/<file>` to a

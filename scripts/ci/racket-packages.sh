@@ -9,9 +9,9 @@
 # where <platform> is this machine's, as the package system names it; and with --sources <dir>,
 # in <dir>, the source packages of rhombus/coop-lib, rhombus/coop, and rhombus/coop-hardened
 # (coop-lib.zip, coop.zip, coop-hardened.zip; files that git doesn't track are left out). With
-# --catalog <dir>, it also writes a catalog in <dir> for all of them, with sources relative to the
-# catalog, for installing them before they are published (raco pkg install --catalog
-# file://<dir> ...). Checks the packages' versions first (check-version.sh). Needs raco on PATH.
+# --catalog <dir>, it also writes a catalog in <dir> for all of them (write-catalog.sh), for
+# installing them before they are published (raco pkg install --catalog file://<dir>/ ...).
+# Checks the packages' versions first (check-version.sh). Needs raco on PATH.
 #
 # Usage: racket-packages.sh [--sources <dir>] [--catalog <dir>] <out-dir> <coop> <coop-hardened>
 set -euo pipefail
@@ -60,17 +60,7 @@ if [[ -n "$sources" ]]; then
 fi
 
 if [[ -n "$catalog" ]]; then
-  mkdir -p "$catalog/pkg"
-  catalog=$(cd "$catalog" && pwd)
-  for dir in "${dirs[@]}"; do
-    for zip in "$dir"/*.zip; do
-      pkg=$(basename "$zip" .zip)
-      # A relative source is relative to the catalog's URL (as in Racket's release catalogs).
-      source=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' \
-        "$zip" "$catalog")
-      printf '#hash((name . "%s") (source . "%s") (checksum . "%s"))\n' \
-        "$pkg" "$source" "$(cat "$zip.CHECKSUM")" > "$catalog/pkg/$pkg"
-    done
-  done
-  echo "catalog: $catalog"
+  zips=()
+  for dir in "${dirs[@]}"; do zips+=("$dir"/*.zip); done
+  "$script_dir/write-catalog.sh" "$catalog" "${zips[@]}"
 fi

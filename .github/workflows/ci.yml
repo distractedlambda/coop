@@ -291,14 +291,15 @@ jobs:
           if-no-files-found: error
 
   # For a tag v<version> (or v<version>-<suffix>), makes a draft GitHub release (or prerelease) of
-  # everything the other jobs uploaded, once they have all passed, for the user to check and
-  # publish (see RELEASING.md).
+  # everything the other jobs uploaded, once they have all passed, plus a local catalog of all the
+  # Racket packages as one archive (see scripts/ci/catalog-archive.sh), which it tests the way the
+  # packages jobs test theirs; for the user to check and publish (see RELEASING.md).
   release:
     name: Release
     needs: [coop, rhombus, packages]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: write
     steps:
@@ -309,6 +310,19 @@ jobs:
         with:
           path: release
           merge-multiple: true
+
+      - name: Make the catalog archive
+        run: scripts/ci/catalog-archive.sh "$GITHUB_REF_NAME" release
+
+      - name: Install Racket and Rhombus
+        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
+
+      # From a copy that was unpacked elsewhere, so that only the archive's contents are used.
+      - name: Test the catalog archive
+        run: |
+          name=coop-catalog-${GITHUB_REF_NAME#v}
+          tar -xf "release/$name.tar" -C "$RUNNER_TEMP"
+          scripts/ci/test-racket-packages.sh "file://$RUNNER_TEMP/$name/"
 
       - name: Create the draft release
         env:

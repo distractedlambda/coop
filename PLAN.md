@@ -441,7 +441,9 @@ design behind it.
   of each other, and `scripts/ci/check-version.sh` checks that they agree (and that a release's
   tag is `v<version>`).
 - A tag `v<version>` makes CI's `release` job create a draft GitHub release with the 12 archives,
-  the 9 Racket packages (each with its `.CHECKSUM`), and `SHA256SUMS`; the user publishes it.
+  the 9 Racket packages (each with its `.CHECKSUM`), `coop-catalog-<name>.tar` (a local catalog
+  of those packages, with relative sources, for trying a release with one download; the job
+  tests it first), and `SHA256SUMS`; the user publishes it.
 - Packages: `coop-lib` depends, with `#:platform`, on `coop-x86_64-linux`, `coop-aarch64-linux`,
   and `coop-aarch64-macosx` (platforms as `system-library-subpath` names them), each holding the
   `release` executable in a collection of the package's name; the optional `coop-hardened`
@@ -1058,3 +1060,18 @@ Each session should end with everything committed, building, and its tests passi
   `gh` (plain and prerelease tags, and a mismatched suffixed tag), the Python test on `test`,
   `shellcheck`, and `actionlint`. The `CMakeLists.txt` comment and the test change alter
   `coop-cache.sh`'s key, so the next CI run rebuilds coop (not LLVM).
+- **2026-12-02 (catalog archive)**: At the user's request, every release also has
+  `coop-catalog-<name>.tar` (`<name>` the tag without its `v`), which unpacks to a directory
+  that is a catalog (`pkg/<package>`, sources relative to it) holding the 9 packages
+  (`packages/<package>.zip` with `.CHECKSUM`s) and a `README.txt` with the install command, so
+  one download is enough to try a release (before publishing it, or a prerelease).
+  `scripts/ci/catalog-archive.sh` makes it from the downloaded packages; the catalog writing
+  moved from `racket-packages.sh` into `scripts/ci/write-catalog.sh`, which both use. The
+  `release` job now installs Racket, unpacks the archive elsewhere, and runs
+  `test-racket-packages.sh` on it (x86_64 Linux only) before creating the draft; `release.sh`
+  expects the archive (32 files) and lists it in the notes. A plain tar, since the zips inside
+  are already compressed (~240 MB with six executables' packages). Rehearsed here: the archive
+  from this machine's packages (plus copies standing in for the other platforms'), `release.sh`
+  with a stub `gh`, and CI's package test on the unpacked archive, from a clean copy of the
+  repository, in the Rhombus 1.1 release (installs, `check-bundled.rhm`, all 124 checks pass);
+  `racket-packages.sh --catalog` still writes the same entries; `shellcheck` and `actionlint`.
