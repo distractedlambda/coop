@@ -3,7 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
-    # A tag v<version> makes a draft release (see RELEASING.md).
+    # A tag v<version> makes a draft release, and v<version>-<suffix> a draft prerelease (see
+    # RELEASING.md).
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -289,8 +290,9 @@ jobs:
           path: racket-sources/
           if-no-files-found: error
 
-  # For a tag v<version>, makes a draft GitHub release of everything the other jobs uploaded,
-  # once they have all passed, for the user to check and publish (see RELEASING.md).
+  # For a tag v<version> (or v<version>-<suffix>), makes a draft GitHub release (or prerelease) of
+  # everything the other jobs uploaded, once they have all passed, for the user to check and
+  # publish (see RELEASING.md).
   release:
     name: Release
     needs: [coop, rhombus, packages]

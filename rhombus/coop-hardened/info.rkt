@@ -7,7 +7,8 @@
 
 (define license 'MIT)
 
-;; The same as coop's version (CMakeLists.txt); scripts/ci/check-version.sh checks.
+;; The same as coop's version (CMakeLists.txt); scripts/set-version.sh sets it here and in
+;; `deps`, and scripts/ci/check-version.sh checks.
 (define version "0.1")
 
 ;; Like coop-lib's dependencies on the plain executable.

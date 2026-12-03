@@ -1039,3 +1039,22 @@ Each session should end with everything committed, building, and its tests passi
     `hardened` (`-licenses` lists musl and mimalloc only in the musl builds); the Rhombus tests in
     this machine's development Racket with the dev packages linked; `actionlint` and
     `shellcheck`. The `release` job needs a tag push to run.
+- **2026-12-02 (versions)**: Versions and tags, after discussing with the user whether tying
+  tags to the packages' versions makes sense. It does: the package system decides updates by
+  checksum, so a package's version matters only to `#:version` lower bounds, and those keep a
+  new `coop-lib` from being installed with old executables only if every release raises the
+  version, which a required `v<version>` tag guarantees. What was too rigid was needing a
+  version change for a test tag. Changes:
+  - `check-version.sh` now enforces all of Racket's syntax (`version/utils`'s `valid-version?`,
+    less the fourth part): it accepted `0.100` and `0.1.1000`, which `raco pkg` rejects in a
+    dependency and treats as `0.0` in an installed package. The Python test's check matches.
+  - A tag `v<version>-<suffix>` makes a draft prerelease of the same files; the catalog follows
+    `releases/latest`, which skips prereleases, so their packages keep the plain version.
+  - `scripts/set-version.sh <version>` sets the version in `CMakeLists.txt` and all three
+    `info.rkt` files (their own versions and their bounds on other coop packages), portably
+    (macOS's bash 3.2 and BSD sed), then runs `check-version.sh`.
+  Checked here: `--valid` against `valid-version?` on edge cases, tag matching, a
+  `set-version.sh` round trip (0.1 → 0.2.3 → 0.1, rejecting 0.2.0), `release.sh` with a stub
+  `gh` (plain and prerelease tags, and a mismatched suffixed tag), the Python test on `test`,
+  `shellcheck`, and `actionlint`. The `CMakeLists.txt` comment and the test change alter
+  `coop-cache.sh`'s key, so the next CI run rebuilds coop (not LLVM).

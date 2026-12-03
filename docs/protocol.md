@@ -226,7 +226,7 @@ Describes this `coop` process and the machine it runs on.
 ```
 request = (no fields)
 result  = u32          protocol_version       -- 1
-          string       coop_version           -- e.g., "0.1.0"
+          string       coop_version           -- e.g., "0.1"
           string       llvm_version           -- e.g., "23.1.6"
           string       process_triple         -- the triple coop itself was built for
           string       default_target_triple  -- LLVM's default target triple

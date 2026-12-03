@@ -7,7 +7,8 @@ if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND NOT DEFINED CMAKE_OSX_DEPLOYMENT
 endif()
 
 # coop's version, which is also its Rhombus packages' version, so it has to be a valid Racket
-# version: <major>.<minor>, or <major>.<minor>.<patch> with a nonzero <patch> (see RELEASING.md).
+# version: <major>.<minor>, or <major>.<minor>.<patch> with <minor> at most 99 and <patch> from
+# 1 to 999 (see RELEASING.md). Change it with scripts/set-version.sh.
 project(coop VERSION 0.1 LANGUAGES C CXX)
 
 # Configurations are normally chosen with the presets in CMakePresets.json (dev, test, release);

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Creates a draft GitHub release for a tag from the files in <dir> (CI's archives and Racket
 # packages), plus a SHA256SUMS file for them, for a maintainer to check and publish (see
-# RELEASING.md). Needs gh, with a token (GH_TOKEN) that may write the repository's contents.
+# RELEASING.md). A tag v<version>-<suffix> makes a prerelease, which the package catalog
+# doesn't see. Needs gh, with a token (GH_TOKEN) that may write the repository's contents.
 #
 # Usage: release.sh <tag> <dir>
 set -euo pipefail
@@ -11,7 +12,9 @@ dir=${2:?usage: release.sh <tag> <dir>}
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 "$repo/scripts/ci/check-version.sh" --tag "$tag"
-version=${tag#v}
+name=${tag#v}
+prerelease=
+[[ "$name" == "$("$repo/scripts/ci/check-version.sh" --print)" ]] || prerelease=1
 cd "$dir"
 rm -f SHA256SUMS
 files=(*)
@@ -27,7 +30,7 @@ if command -v sha256sum >/dev/null; then sha256sum "${files[@]}" > SHA256SUMS; e
 notes=$(mktemp)
 trap 'rm -f "$notes"' EXIT
 cat > "$notes" <<END
-coop $version.
+coop $name.
 
 - \`coop-<arch>-<os>.tar.xz\` holds the \`coop\` executable, and \`coop-hardened-<arch>-<os>.tar.xz\`
   \`coop-hardened\`, which has LLVM's assertions and trapping UBSan. The \`-debug\` archives hold
@@ -38,5 +41,11 @@ coop $version.
 - \`coop -licenses\` prints the licenses of coop and of the software it contains.
 - \`SHA256SUMS\` has the SHA-256 of every file.
 END
-gh release create "$tag" --draft --verify-tag --title "coop $version" --notes-file "$notes" \
-  "${files[@]}" SHA256SUMS
+if [[ -n "$prerelease" ]]; then
+  cat >> "$notes" <<END
+
+This is a prerelease: the package catalog doesn't serve its packages.
+END
+fi
+gh release create "$tag" --draft ${prerelease:+--prerelease} --verify-tag --title "coop $name" \
+  --notes-file "$notes" "${files[@]}" SHA256SUMS

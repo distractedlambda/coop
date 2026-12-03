@@ -19,8 +19,9 @@ class InfoTest(CoopTestCase):
     def test_fields(self):
         info = self.coop.info()
         self.assertEqual(info["protocol_version"], PROTOCOL_VERSION)
-        # A valid Racket version, which the Rhombus packages' versions have to be.
-        self.assertRegex(info["coop_version"], r"^(0|[1-9]\d*)\.(0|[1-9]\d*)(\.[1-9]\d*)?$")
+        # A valid Racket version (as in scripts/ci/check-version.sh), which the Rhombus packages'
+        # versions have to be.
+        self.assertRegex(info["coop_version"], r"^(0|[1-9]\d*)\.(0|[1-9]\d?)(\.[1-9]\d{0,2})?$")
         self.assertRegex(info["llvm_version"], r"^23\.\d+\.\d+")
         for key in ("process_triple", "default_target_triple"):
             self.assertRegex(info[key], r"^[a-z0-9_]+-[^-]+-[^-]+", key)

@@ -8,17 +8,24 @@ packages from the *latest* release's assets, so publishing a release updates the
 
 coop's version is in `project(coop VERSION ...)` in `CMakeLists.txt`, and `Info` reports it. It
 is also the version of every Rhombus package, so it must be a valid Racket version:
-`<major>.<minor>`, or `<major>.<minor>.<patch>` with a nonzero `<patch>` (`0.2`, `0.2.1`; not
-`0.2.0`). `rhombus/coop-lib`, `rhombus/coop`, and `rhombus/coop-hardened` each declare it in
-their `info.rkt`, and require it of the coop packages they depend on (the package system only
-knows lower bounds, but those keep a newer library from being installed with older executables).
-`scripts/ci/check-version.sh` checks all of that; CI runs it.
+`<major>.<minor>`, or `<major>.<minor>.<patch>`, where `<minor>` is at most 99 and `<patch>` is
+from 1 to 999, without leading zeros or suffixes (`0.2`, `0.2.1`; not `0.2.0`, `0.100`, or
+`0.2-rc1`). The package system treats a package whose version is invalid as having version
+`0.0`, and rejects an invalid version in a dependency. `rhombus/coop-lib`, `rhombus/coop`, and
+`rhombus/coop-hardened` each declare it in their `info.rkt`, and require it of the coop packages
+they depend on (the package system only knows lower bounds, but those keep a newer library from
+being installed with older executables). `scripts/set-version.sh <version>` sets it in all of
+those places, and `scripts/ci/check-version.sh` checks that they agree; CI runs the latter.
+
+The package system decides whether a package has an update by its checksum, not its version;
+the version matters only to those lower bounds. They work only if every release raises it, which
+is why a release's tag must be `v<version>`: tags can't be reused, so a release can't go out with
+the previous release's version by mistake.
 
 ## Making a release
 
-1. Set the new version in `CMakeLists.txt` and the three `info.rkt` files, and run
-   `scripts/ci/check-version.sh`. If the library now needs a newer Racket or Rhombus, see
-   [below](#raising-the-minimum-racket-or-rhombus) first.
+1. Set the new version with `scripts/set-version.sh <version>`. If the library now needs a
+   newer Racket or Rhombus, see [below](#raising-the-minimum-racket-or-rhombus) first.
 2. Commit, tag the commit `v<version>`, and push both. On the tag, CI runs as usual, and when
    every job has passed, its `release` job creates a **draft** release with:
    - `coop-<arch>-<os>.tar.xz` and `coop-hardened-<arch>-<os>.tar.xz`, each holding just the
@@ -35,6 +42,11 @@ knows lower bounds, but those keep a newer library from being installed with old
    window, have the catalog check each package right away from its page on pkgs.racket-lang.org.
 
 To redo a release, delete the draft (and the tag, if the commit changes) and push the tag again.
+
+A tag `v<version>-<suffix>` (e.g., `v0.2-rc1`; the suffix is letters, digits, dots, and hyphens)
+makes a draft **prerelease** of the same files instead. The catalog never sees a prerelease,
+even once it is published, so its packages keep the plain `<version>` (which the final
+`v<version>` release then shares) and the version needn't change between candidates.
 
 ## Raising the minimum Racket or Rhombus
 
@@ -73,8 +85,8 @@ Register the nine packages on pkgs.racket-lang.org, each with the source
   optionally `versions`, and a server that redirects `releases/latest/download/<file>` to a
   release's directory stands in for GitHub. (The catalog's URL must end in `/`.) PLAN.md's
   session log has the scenarios that were checked this way.
-- A test tag (e.g., `v0.0.1`, after setting that version) exercises the `release` job; delete
-  the draft and the tag afterwards.
+- A prerelease tag (e.g., `v<version>-test`, with the current version) exercises the `release`
+  job without changing the version; delete the draft and the tag afterwards.
 
 ## Development installations
 

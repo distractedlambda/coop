@@ -42,10 +42,11 @@ measurements) and commit it with the work.
   rebuild coop; the `rhombus` jobs test the library against those cached builds.
 - Check workflows with `actionlint` and scripts with `shellcheck` before committing.
 - Nobody but the user can push, so CI results come back from them; make each round trip count.
-- A tag `v<version>` makes a draft GitHub release; [`RELEASING.md`](RELEASING.md) describes
-  releases, versions (coop's is in `CMakeLists.txt` and is also the Rhombus packages'; it must be
-  a valid Racket version, and `scripts/ci/check-version.sh` checks that all agree), and the
-  package catalog.
+- A tag `v<version>` makes a draft GitHub release (`v<version>-<suffix>` a draft prerelease,
+  which the package catalog ignores); [`RELEASING.md`](RELEASING.md) describes releases,
+  versions (coop's is in `CMakeLists.txt` and is also the Rhombus packages'; it must be a valid
+  Racket version; `scripts/set-version.sh` changes it everywhere, and
+  `scripts/ci/check-version.sh` checks that all agree), and the package catalog.
 - `coop -licenses` prints the license texts in `licenses/`, which CMake embeds; update them (see
   `licenses/README.md`) when the pinned versions in `scripts/versions.sh` change.
 
