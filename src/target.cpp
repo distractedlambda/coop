@@ -10,6 +10,7 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
+#include "llvm/TargetParser/AMDGPUTargetParser.h"
 #include "llvm/TargetParser/Host.h"
 
 #include <algorithm>
@@ -52,6 +53,29 @@ Error appendFeatures(const MCSubtargetInfo &STI, const Target &T, StringRef Feat
         formatv("target {0} has no feature '{1}'", T.getName(), Item.drop_front()));
     Out.push_back(Item.str());
   }
+  return Error::success();
+}
+
+// AMDGPU's TargetMachine reports fatal errors for a triple whose architecture LLVM parsed as
+// AMDGPU only by its prefix (e.g., "amdgpu12.7"), and for a CPU of another subarchitecture than
+// the triple's (AMDGPUTargetMachine.cpp).
+Error checkAMDGPUSubArch(const ResolvedTarget &RT) {
+  const Triple &TT = RT.TheTriple;
+  if (!TT.isAMDGCN())
+    return Error::success();
+  if (TT.getSubArch() == Triple::NoSubArch) {
+    if (TT.getArchName().size() != 6)
+      return requestError(ErrorCode::InvalidTargetSpec,
+                          formatv("'{0}' isn't an AMDGPU subarchitecture", TT.getArchName()));
+    return Error::success();
+  }
+  AMDGPU::GPUKind Kind = AMDGPU::parseArchAMDGCN(RT.CPU);
+  Triple::SubArchType CPUSubArch = AMDGPU::getSubArch(Kind);
+  if (Kind != AMDGPU::GK_NONE && CPUSubArch != TT.getSubArch() &&
+      TT.getSubArch() != AMDGPU::getMajorSubArch(CPUSubArch))
+    return requestError(ErrorCode::InvalidTargetSpec,
+                        formatv("CPU '{0}' isn't of subarchitecture '{1}'", RT.CPU,
+                                TT.getArchName()));
   return Error::success();
 }
 
@@ -112,6 +136,8 @@ Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef Default
   if (Error E = appendFeatures(*STI, T, Spec.Features, Features))
     return std::move(E);
   RT.Features = join(Features, ",");
+  if (Error E = checkAMDGPUSubArch(RT))
+    return std::move(E);
   return RT;
 }
 
@@ -153,10 +179,11 @@ StringRef codeModelName(CodeModel::Model CM) {
 
 // Whether a target supports a relocation model, as far as needed to keep LLVM from reporting a
 // fatal error (or asserting) for one it doesn't. Most targets treat the models they don't know as
-// one they do. ROPI and RWPI exist only on ARM (clang refuses them elsewhere, too).
+// one they do. ROPI and RWPI exist only on ARM (clang refuses them elsewhere, too), and only for
+// ELF (ARMTargetMachine.cpp asserts as much).
 bool supportsRelocModel(const Triple &TT, Reloc::Model RM) {
   if (RM == Reloc::ROPI || RM == Reloc::RWPI || RM == Reloc::ROPI_RWPI)
-    return TT.isARM() || TT.isThumb();
+    return (TT.isARM() || TT.isThumb()) && TT.isOSBinFormatELF();
   // PPCTargetMachine.cpp.
   if (TT.isOSAIX())
     return RM == Reloc::PIC_;
@@ -202,6 +229,31 @@ bool supportsCodeModel(const Triple &TT, CodeModel::Model CM) {
   default:
     return CM != CodeModel::Tiny && CM != CodeModel::Kernel;
   }
+}
+
+// Whether a target has an ABI, as far as needed to keep LLVM from asserting for one it doesn't
+// (each target's TargetMachine.cpp and TargetParser/TargetDataLayout.cpp, which accept prefixes
+// for some). The other targets ignore the ABI name, or warn on stderr about one they don't know.
+bool supportsABI(const Triple &TT, StringRef Name) {
+  if (Name.empty())
+    return true;
+  if (TT.isARM() || TT.isThumb())
+    return Name.starts_with("aapcs") || Name.starts_with("apcs");
+  if (TT.isMIPS()) {
+    // The 64-bit ABIs on a 32-bit triple are a fatal error.
+    if (TT.isABIN32() || Name.starts_with("o32"))
+      return true;
+    return (Name.starts_with("n32") || Name.starts_with("n64")) && TT.isMIPS64();
+  }
+  if (TT.isPPC())
+    return Name.starts_with("elfv1") || Name.starts_with("elfv2");
+  if (TT.isRISCV())
+    // RISCVABI::getTargetABI in RISCVBaseInfo.cpp knows these, and also CHERI's ABIs, for which
+    // code generation reports a fatal error. The ones for the other register width are ignored
+    // with a warning.
+    return is_contained({"ilp32", "ilp32f", "ilp32d", "ilp32e", "lp64", "lp64f", "lp64d", "lp64e"},
+                        Name);
+  return true;
 }
 
 } // namespace
@@ -253,11 +305,24 @@ createTargetMachineForModule(const ResolvedTarget &RT, Module &M, const MachineO
   if (!CM)
     CM = M.getCodeModel();
   TO.MCOptions.ABIName = M.getTargetABIFromMD().str();
+  if (!supportsABI(TT, TO.MCOptions.ABIName))
+    return requestError(ErrorCode::Unsupported,
+                        formatv("'{0}' has no ABI '{1}' (the module's \"target-abi\" flag)",
+                                TT.str(), TO.MCOptions.ABIName));
 
   Expected<std::unique_ptr<TargetMachine>> TM =
     createTargetMachine(RT, TO, RM, CM, Options.OptLevel);
   if (!TM)
     return TM.takeError();
+  // RISCVBaseInfo.cpp reports a fatal error for the ILP32E ABI with the D extension; and RV32E's
+  // only ABI is ILP32E (it ignores others, with a warning).
+  if (TT.isRISCV32()) {
+    const MCSubtargetInfo &STI = (*TM)->getMCSubtargetInfo();
+    if (STI.checkFeatures("+d") && (TO.MCOptions.ABIName == "ilp32e" || STI.checkFeatures("+e")))
+      return requestError(ErrorCode::Unsupported,
+                          "the ILP32E ABI (the only one for RV32E) can't be used with the D "
+                          "extension");
+  }
   if (std::optional<uint64_t> Threshold = M.getLargeDataThreshold())
     (*TM)->setLargeDataThreshold(*Threshold);
   return TM;

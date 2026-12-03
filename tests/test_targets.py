@@ -232,6 +232,18 @@ class DescribeTargetTest(CoopTestCase):
         self.coop.close()
         self.assertEqual(self.coop.stderr(), "")
 
+    def test_amdgpu_subarchs(self):
+        # LLVM parses any architecture starting with "amdgpu" as AMDGPU, and its TargetMachine
+        # reports a fatal error for a subarchitecture it doesn't know, or a CPU of another one.
+        self.assertEqual(self.coop.describe_target("amdgpu9-amd-amdhsa", cpu="gfx900")["cpu"],
+                         "gfx900")
+        self.coop.describe_target("amdgcn-amd-amdhsa", cpu="gfx1100")
+        self.coop.describe_target("amdgpu-amd-amdhsa")
+        self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'amdgpu12.7' isn't an AMDGPU",
+                         triple="amdgpu12.7-amd-amdhsa")
+        self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'gfx1100' isn't of subarchitecture",
+                         triple="amdgpu9-amd-amdhsa", cpu="gfx1100")
+
 
 class DescribeTargetDecodingTest(CoopTestCase):
     def assertMalformed(self, body, pattern):

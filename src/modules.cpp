@@ -107,17 +107,28 @@ Expected<std::unique_ptr<Module>> loadModules(const ModuleInputs &Inputs, LLVMCo
   return std::move(Primary);
 }
 
+namespace {
+
+// Fails with target_mismatch if M has a triple that isn't TargetTriple.
+Error checkTriple(const Module &M, const Triple &TargetTriple) {
+  if (M.getTargetTriple().empty())
+    return Error::success();
+  std::string Normalized = Triple::normalize(M.getTargetTriple().str());
+  if (Normalized != Triple::normalize(TargetTriple.str()))
+    return requestError(ErrorCode::TargetMismatch,
+                        formatv("the module's triple, '{0}', isn't the target's, '{1}'",
+                                M.getTargetTriple().str(), TargetTriple.str()));
+  return Error::success();
+}
+
+} // namespace
+
 Error reconcileWithTarget(Module &M, const TargetMachine &TM) {
   const Triple &TargetTriple = TM.getTargetTriple();
-  if (M.getTargetTriple().empty()) {
+  if (Error E = checkTriple(M, TargetTriple))
+    return E;
+  if (M.getTargetTriple().empty())
     M.setTargetTriple(TargetTriple);
-  } else {
-    std::string Normalized = Triple::normalize(M.getTargetTriple().str());
-    if (Normalized != Triple::normalize(TargetTriple.str()))
-      return requestError(ErrorCode::TargetMismatch,
-                          formatv("the module's triple, '{0}', isn't the target's, '{1}'",
-                                  M.getTargetTriple().str(), TargetTriple.str()));
-  }
 
   DataLayout TargetLayout = TM.createDataLayout();
   if (M.getDataLayoutStr().empty()) {
@@ -138,6 +149,9 @@ Expected<std::unique_ptr<TargetMachine>> setUpTarget(Module &M, const TargetSpec
   Expected<ResolvedTarget> RT = resolveTarget(Spec, M.getTargetTriple().str());
   if (!RT)
     return RT.takeError();
+  // Before the TargetMachine is made from the module's flags, which may be for another target.
+  if (Error E = checkTriple(M, RT->TheTriple))
+    return std::move(E);
   Expected<std::unique_ptr<TargetMachine>> TM = createTargetMachineForModule(*RT, M, Options);
   if (!TM)
     return TM.takeError();

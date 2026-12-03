@@ -149,6 +149,17 @@ target_spec = option<string> triple    -- absent: the request kind's default
    anything else is `invalid_target_spec`. Later items override earlier ones, and enabling or
    disabling a feature also enables or disables the features it implies or that imply it, as
    LLVM's subtarget logic decides.
+5. For AMDGPU, whose triples can name a subarchitecture (e.g., `amdgpu9-amd-amdhsa`), an
+   architecture that LLVM matched only by its `amdgpu` prefix (e.g., `amdgpu12.7`) is
+   `invalid_target_spec`, and so is a CPU of another subarchitecture than the triple's (LLVM
+   reports fatal errors for both).
+
+Beyond that, LLVM's triples are lenient, and so is `coop`: a vendor, operating system, or
+environment that LLVM doesn't recognize counts as unknown rather than as an error. Some unusual
+combinations that LLVM accepts this way crash it later on (e.g., an object format that the
+operating system's code doesn't expect, as in `armv7-unknown-linux-gnueabi-coff`); `coop`
+rejects the ones listed [below](#target-machines) and otherwise trusts its client to name
+targets that LLVM supports.
 
 ### Modules
 
@@ -180,7 +191,8 @@ response.
 
 The linked module is then reconciled with the request's target, if it has one: a module without
 a triple gets the target's, and a module with a triple whose normalized form differs from the
-target's (normalized) triple is `target_mismatch`; likewise, a module without a data layout gets
+target's (normalized) triple is `target_mismatch` (which is checked before the module's flags
+are used to set up the target, below); likewise, a module without a data layout gets
 the target's, and a module with a data layout that differs from the target's (in meaning, not
 just in spelling) is `target_mismatch`.
 
@@ -204,18 +216,27 @@ they set up from the resolved target spec, the linked module, and (for `Compile`
   thread-local storage is emulated (e.g., on OpenBSD and old Android) and whether TLS descriptors
   are used (e.g., on AArch64).
 
-A relocation or code model that the target doesn't support is `unsupported`, whether it came from
-the request or from the module, instead of the fatal error that LLVM reports for one (which would
-crash `coop`). In LLVM 23:
+A relocation model, code model, or ABI that the target doesn't support is `unsupported`, whether
+it came from the request or from the module, instead of the fatal error that LLVM reports for one
+or the assertion that fails (either of which would crash `coop`). In LLVM 23:
 
-- the ROPI and RWPI relocation models (and both together) exist only for ARM and Thumb, and AIX
-  supports only PIC;
+- the ROPI and RWPI relocation models (and both together) exist only for ARM and Thumb ELF, and
+  AIX supports only PIC;
 - no target supports the tiny or kernel code models except as follows: AArch64 supports tiny (on
   ELF only), small, and large; 32-bit x86 supports small, kernel, and medium; x86-64 supports
   every model but tiny; LoongArch supports small, medium, and large (on 64-bit only); M68k
   supports every model but kernel; XCore supports small and large; and PowerPC supports small,
   medium, and large in 64-bit ELF code, only small in 32-bit ELF code, and small and large on
-  AIX.
+  AIX;
+- ARM's and Thumb's ABIs are those whose names start with `aapcs` or `apcs`; MIPS's start with
+  `o32`, or `n32` or `n64` on 64-bit MIPS (and any name goes for an N32 triple, e.g.
+  `mips64-unknown-linux-gnuabin32`); PowerPC's start with `elfv1` or `elfv2`; and RISC-V's are
+  `ilp32`, `ilp32f`, `ilp32d`, `ilp32e`, `lp64`, `lp64f`, `lp64d`, and `lp64e` (LLVM also knows
+  CHERI's, but can't generate code for them). Other targets accept any ABI name (and ignore one
+  they don't know, perhaps with a warning on stderr), and so does RISC-V for one of the other
+  register width;
+- on 32-bit RISC-V, the ILP32E ABI, which is also the only one for RV32E (the `e` feature), can't
+  be combined with the D extension.
 
 ## Request kinds
 

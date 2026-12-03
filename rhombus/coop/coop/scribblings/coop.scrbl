@@ -321,8 +321,12 @@ because @tt{coop} keeps no state between requests).
   diagnostics that LLVM reported along the way (warnings,
   and optimization remarks if @rhombus(args) enables them).
   A @rhombus(pipeline) that doesn't parse is
-  @rhombus(#'invalid_pipeline); other errors are described
-  in @rhombus(coop.ErrorCode, ~annot).
+  @rhombus(#'invalid_pipeline), and so is one with the
+  optimization level @tt{Os} or @tt{Oz} as a pass parameter
+  (e.g., @rhombus("default<Oz>")), which LLVM 23 no longer
+  has (size optimization comes from the @tt{optsize} and
+  @tt{minsize} function attributes instead); other errors
+  are described in @rhombus(coop.ErrorCode, ~annot).
 }
 
 @doc(
@@ -582,8 +586,8 @@ because @tt{coop} keeps no state between requests).
   Options of @rhombus(coop.Process.compile): code-generation
   optimization levels (@tt{-O0} to @tt{-O3}), relocation
   models, and code models. The ROPI and RWPI relocation
-  models (alone or together) exist only for ARM and Thumb;
-  most targets support only some code models, and
+  models (alone or together) exist only for ARM and Thumb
+  ELF; most targets support only some code models, and
   @tt{docs/protocol.md} lists which ones (as of LLVM 23).
 }
 

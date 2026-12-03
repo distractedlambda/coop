@@ -405,6 +405,56 @@ class ErrorTest(CoopTestCase):
         self.assertError(ErrorCode.UNSUPPORTED, "static relocation model",
                          target={"triple": "powerpc64-ibm-aix"}, reloc_model=RelocModel.STATIC)
 
+    def test_ropi_rwpi_outside_elf(self):
+        # ARM's TargetMachine asserts that ROPI and RWPI are only for ELF.
+        for triple in ("armv7-apple-ios", "thumbv7-pc-windows-msvc"):
+            for model in (RelocModel.ROPI, RelocModel.RWPI, RelocModel.ROPI_RWPI):
+                with self.subTest(triple=triple, model=model.name):
+                    self.assertError(ErrorCode.UNSUPPORTED, "relocation model",
+                                     target={"triple": triple}, reloc_model=model)
+
+    def test_unsupported_target_abis(self):
+        # These targets assert (or report a fatal error) for an ABI name they don't know.
+        cases = [
+            ("armv7-unknown-linux-gnueabihf", "bogus"),
+            ("mips-unknown-linux-gnu", "n64"),
+            ("mips64el-unknown-linux-gnuabi64", "bogus"),
+            ("powerpc64le-unknown-linux-gnu", "lp64d"),
+            ("riscv64-unknown-linux-gnu", "bogus"),
+            ("riscv64-unknown-linux-gnu", "l64pc128d"),
+        ]
+        for triple, abi in cases:
+            with self.subTest(triple=triple, abi=abi):
+                ir = with_flags(ARITH, f'i32 1, !"target-abi", !"{abi}"')
+                self.assertError(ErrorCode.UNSUPPORTED, f"has no ABI '{abi}'", modules=[ir],
+                                 target={"triple": triple})
+        for triple, abi in (("armv7-unknown-linux-gnueabihf", "aapcs-linux"),
+                            ("mips64el-unknown-linux-gnuabi64", "n32"),
+                            ("powerpc64le-unknown-linux-gnu", "elfv2"),
+                            ("x86_64-unknown-linux-gnu", "anything")):
+            with self.subTest(triple=triple, abi=abi):
+                ir = with_flags(ARITH, f'i32 1, !"target-abi", !"{abi}"')
+                self.coop.compile([ir], target={"triple": triple})
+
+    def test_target_abi_of_another_target(self):
+        # The module's triple is checked before its flags reach the target: PowerPC would assert
+        # for RISC-V's ABI.
+        ir = with_flags('target triple = "riscv64-unknown-linux-gnu"\n' + ARITH,
+                        'i32 1, !"target-abi", !"lp64d"')
+        self.assertError(ErrorCode.TARGET_MISMATCH, "triple", modules=[ir],
+                         target={"triple": "powerpc64le-unknown-linux-gnu"})
+
+    def test_ilp32e_with_d(self):
+        # RISC-V reports a fatal error for the ILP32E ABI, which is RV32E's only one, with D.
+        rv32 = "riscv32-unknown-elf"
+        ilp32e = with_flags(ARITH, 'i32 1, !"target-abi", !"ilp32e"')
+        for ir, features in ((ARITH, "+e,+d"), (ilp32e, "+d")):
+            with self.subTest(features=features):
+                self.assertError(ErrorCode.UNSUPPORTED, "ILP32E", modules=[ir],
+                                 target={"triple": rv32, "features": features})
+        self.coop.compile([ilp32e], target={"triple": rv32, "features": "+e"})
+        self.coop.compile([ARITH], target={"triple": "riscv64-unknown-elf", "features": "+e,+d"})
+
     def test_bad_inline_asm_constraint(self):
         for kind in OutputKind:
             with self.subTest(kind=kind.name):
