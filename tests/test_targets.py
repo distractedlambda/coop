@@ -250,7 +250,7 @@ class DescribeTargetTest(CoopTestCase):
                        "x86_64-unknown-linux-gnu-macho", "aarch64_be-unknown-linux-gnu-macho",
                        "riscv64-unknown-linux-gnu-xcoff", "thumbv7-pc-windows-msvc-elf",
                        "armeb-pc-windows-msvc", "thumbeb-apple-ios", "powerpc-apple-macosx",
-                       "powerpc64le-ibm-aix"):
+                       "powerpc64le-ibm-aix", "armv7-pc-windows-msvc", "arm-w64-windows-gnu"):
             with self.subTest(triple=triple):
                 self.assertError(ErrorCode.UNSUPPORTED, "can't target", triple=triple)
         # The default object format, named or not, and a few others that work.
@@ -261,7 +261,8 @@ class DescribeTargetTest(CoopTestCase):
                             ("aarch64-apple-macosx-elf", ObjectFormat.ELF),
                             ("thumbv7em-apple-unknown-macho", ObjectFormat.MACHO),
                             ("arm64-unknown-unknown-macho", ObjectFormat.MACHO),
-                            ("powerpc64-ibm-aix", ObjectFormat.XCOFF)):
+                            ("powerpc64-ibm-aix", ObjectFormat.XCOFF),
+                            ("thumbv7-pc-windows-msvc", ObjectFormat.COFF)):
             with self.subTest(triple=triple):
                 self.assertEqual(self.coop.describe_target(triple)["object_format"], fmt)
 

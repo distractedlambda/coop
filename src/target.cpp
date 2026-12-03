@@ -102,6 +102,10 @@ bool supportsTriple(const Triple &TT) {
   bool BigEndianARM = TT.getArch() == Triple::armeb || TT.getArch() == Triple::thumbeb;
   if (BigEndianARM && (TT.isOSWindows() || TT.isOSDarwin()))
     return false;
+  // Windows on ARM is Thumb only: LLVM disables ARM mode there, and then fails to lower ARM-mode
+  // prologues ("No SEH Opcode for instruction STMDB_UPD").
+  if ((TT.getArch() == Triple::arm || TT.getArch() == Triple::armeb) && TT.isOSWindows())
+    return false;
   // PowerPC no longer supports Darwin, and AIX is big-endian.
   if (TT.isPPC() && (TT.isOSDarwin() || (TT.isOSAIX() && TT.isLittleEndian())))
     return false;

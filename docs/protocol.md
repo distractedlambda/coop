@@ -139,9 +139,10 @@ target_spec = option<string> triple    -- absent: the request kind's default
    architecture, operating system, and object format that LLVM 23 accepts but crashes on is
    `unsupported`: an object format named in the triple's environment (e.g.,
    `x86_64-pc-windows-elf`) must be the triple's default one, except that x86 and AArch64 can
-   also have ELF, and ARM, Thumb, and little-endian AArch64 can also have Mach-O; and big-endian
-   ARM and Thumb can't be for Windows or Darwin, PowerPC can't be for Darwin, and AIX can't be
-   little-endian.
+   also have ELF, and ARM, Thumb, and little-endian AArch64 can also have Mach-O; big-endian ARM
+   and Thumb can't be for Windows or Darwin; Windows needs Thumb rather than ARM (e.g.,
+   `thumbv7-pc-windows-msvc`, as clang spells it, not `armv7-pc-windows-msvc`); and PowerPC can't
+   be for Darwin, nor AIX little-endian.
 2. A nonempty `cpu` other than `native` must be one of the target's CPU names (as
    `DescribeTarget` lists them) or an alias the target accepts for one (e.g., AArch64 takes
    `apple-m1` for `apple-a14`), or the error is `invalid_target_spec`. An empty `cpu` leaves the
