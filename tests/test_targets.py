@@ -244,6 +244,17 @@ class DescribeTargetTest(CoopTestCase):
         self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'gfx1100' isn't of subarchitecture",
                          triple="amdgpu9-amd-amdhsa", cpu="gfx1100")
 
+    def test_arm_architectures(self):
+        # LLVM parses any architecture starting with "arm" or "thumb" as ARM or Thumb, and its
+        # code generator crashes on some of the ones it doesn't know.
+        for triple in ("arm-unknown-linux-gnueabi", "armeb-unknown-linux-gnueabi",
+                       "thumbeb-none-eabi", "xscale-unknown-linux", "armv7s-apple-ios",
+                       "thumbv8.1m.main-none-eabi"):
+            self.coop.describe_target(triple)
+        for arch in ("armv1x86_64", "armq"):
+            self.assertError(ErrorCode.INVALID_TARGET_SPEC, f"'{arch}' isn't an ARM architecture",
+                             triple=f"{arch}-unknown-linux-gnueabi")
+
 
 class DescribeTargetDecodingTest(CoopTestCase):
     def assertMalformed(self, body, pattern):

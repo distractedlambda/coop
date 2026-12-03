@@ -149,10 +149,12 @@ target_spec = option<string> triple    -- absent: the request kind's default
    anything else is `invalid_target_spec`. Later items override earlier ones, and enabling or
    disabling a feature also enables or disables the features it implies or that imply it, as
    LLVM's subtarget logic decides.
-5. For AMDGPU, whose triples can name a subarchitecture (e.g., `amdgpu9-amd-amdhsa`), an
-   architecture that LLVM matched only by its `amdgpu` prefix (e.g., `amdgpu12.7`) is
-   `invalid_target_spec`, and so is a CPU of another subarchitecture than the triple's (LLVM
-   reports fatal errors for both).
+5. LLVM matches some architectures by their prefixes, and its code generators crash on some of
+   the names it matches this way, so `coop` checks them: an ARM or Thumb architecture that LLVM's
+   ARM target parser doesn't know (e.g., `armq`; plain `arm`, `armeb`, `thumb`, and `thumbeb` are
+   fine) is `invalid_target_spec`, and so are an AMDGPU subarchitecture that LLVM doesn't know
+   (e.g., `amdgpu12.7`, where `amdgpu9` and `amdgcn` are fine) and a CPU of another AMDGPU
+   subarchitecture than the triple's.
 
 Beyond that, LLVM's triples are lenient, and so is `coop`: a vendor, operating system, or
 environment that LLVM doesn't recognize counts as unknown rather than as an error. Some unusual

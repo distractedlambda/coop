@@ -11,6 +11,7 @@
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
 #include "llvm/TargetParser/AMDGPUTargetParser.h"
+#include "llvm/TargetParser/ARMTargetParser.h"
 #include "llvm/TargetParser/Host.h"
 
 #include <algorithm>
@@ -56,11 +57,22 @@ Error appendFeatures(const MCSubtargetInfo &STI, const Target &T, StringRef Feat
   return Error::success();
 }
 
-// AMDGPU's TargetMachine reports fatal errors for a triple whose architecture LLVM parsed as
-// AMDGPU only by its prefix (e.g., "amdgpu12.7"), and for a CPU of another subarchitecture than
-// the triple's (AMDGPUTargetMachine.cpp).
-Error checkAMDGPUSubArch(const ResolvedTarget &RT) {
+// LLVM matches some architectures by their prefixes (e.g., "armv1x86_64" is ARM, and
+// "amdgpu12.7" is AMDGPU), and their code generators crash on some of the names they don't know:
+// AMDGPU's TargetMachine reports a fatal error for an unknown subarchitecture, or for a CPU of
+// another subarchitecture than the triple's (AMDGPUTargetMachine.cpp), and ARM's code generator
+// isn't ready for some unknown ARM architectures either.
+Error checkArchName(const ResolvedTarget &RT) {
   const Triple &TT = RT.TheTriple;
+  if (TT.isARM() || TT.isThumb()) {
+    StringRef Name = TT.getArchName();
+    // The plain names are valid, but the ARM target parser doesn't know them.
+    if (!is_contained({"arm", "armeb", "thumb", "thumbeb"}, Name) &&
+        ARM::parseArch(Name) == ARM::ArchKind::INVALID)
+      return requestError(ErrorCode::InvalidTargetSpec,
+                          formatv("'{0}' isn't an ARM architecture", Name));
+    return Error::success();
+  }
   if (!TT.isAMDGCN())
     return Error::success();
   if (TT.getSubArch() == Triple::NoSubArch) {
@@ -136,7 +148,7 @@ Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef Default
   if (Error E = appendFeatures(*STI, T, Spec.Features, Features))
     return std::move(E);
   RT.Features = join(Features, ",");
-  if (Error E = checkAMDGPUSubArch(RT))
+  if (Error E = checkArchName(RT))
     return std::move(E);
   return RT;
 }
