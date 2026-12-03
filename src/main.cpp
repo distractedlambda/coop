@@ -2,6 +2,7 @@
 // requests.
 
 #include "notices.h"
+#include "options.h"
 #include "protocol.h"
 #include "server.h"
 
@@ -116,6 +117,7 @@ int main(int argc, char **argv) {
     "  are LLVM's own, which apply to every request, plus -licenses.\n");
   if (PrintLicenses)
     return printLicenses(ResponseFd);
+  coop::recordMutableOptions(argc, argv);
 
   return coop::serve(STDIN_FILENO, ResponseFd);
 }

@@ -317,6 +317,24 @@ class OptionsTest(CoopTestCase):
         for model in (RelocModel.ROPI, RelocModel.RWPI):
             self.coop.compile([ADDRESS], target=arm, reloc_model=model)
 
+    def test_spirv_extensions_dont_persist(self):
+        # LLVM's SPIR-V backend changes the -spirv-ext option for the vendors AMD and Intel; that
+        # mustn't carry over into later requests, but the option's value from coop's command line
+        # must stay.
+        generic = {"triple": "spirv64-unknown-unknown"}
+        before = self.assembly(ARITH, target=generic)
+        amd = self.assembly(ARITH, target={"triple": "spirv64-amd-amdhsa"})
+        self.assertNotEqual(amd, before)
+        self.assertEqual(self.assembly(ARITH, target=generic), before)
+        for args in (["-spirv-ext=all"], ["--spirv-ext", "all"]):
+            coop = self.start(*args)
+            asm = coop.compile([ARITH], target=generic, output_kind=ASM).result
+            self.assertNotEqual(asm, before, args)
+            coop.compile([ARITH], target={"triple": "spirv64-amd-amdhsa"}, output_kind=ASM)
+            coop.compile([ARITH], target={"triple": "spirv64-intel-unknown"}, output_kind=ASM)
+            self.assertEqual(coop.compile([ARITH], target=generic, output_kind=ASM).result, asm,
+                             args)
+
 
 class OptimizeStepTest(CoopTestCase):
     def test_optimize_and_compile(self):

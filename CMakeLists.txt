@@ -183,6 +183,7 @@ set(coop_sources
   src/handlers/targets.cpp
   src/modules.cpp
   src/optimize.cpp
+  src/options.cpp
   src/protocol.cpp
   src/server.cpp
   src/target.cpp

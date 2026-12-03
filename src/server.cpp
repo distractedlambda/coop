@@ -1,5 +1,6 @@
 #include "server.h"
 
+#include "options.h"
 #include "protocol.h"
 #include "wire.h"
 
@@ -120,6 +121,7 @@ bool writeHead(SmallVectorImpl<char> &Head, Status S, ArrayRef<Diagnostic> Diags
 
 void respond(StringRef Body, SmallVectorImpl<char> &Head, SmallVectorImpl<char> &Payload,
              std::vector<Diagnostic> &Diags) {
+  restoreMutableOptions();
   Payload.clear();
   Diags.clear();
   Status S = Status::Ok;

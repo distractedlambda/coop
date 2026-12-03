@@ -31,15 +31,23 @@ clang's `-fsanitize=fuzzer` and ASan:
 cmake --preset fuzz && cmake --build --preset fuzz
 fuzz/make-corpus.py build/fuzz/work
 cd build/fuzz/work
-../coop-fuzz -dict=coop.dict -fork=7 -max_total_time=3600 corpus
+../coop-fuzz -dict=coop.dict -jobs=7 -workers=7 -max_total_time=3600 -rss_limit_mb=4096 corpus
 ```
+
+runs seven fuzzing processes (each logging to `fuzz-<n>.log`) for an hour, sharing `corpus`.
+(libFuzzer's `-fork` mode would be the better fit, since it carries on after a finding, but in
+LLVM 23 it crashes in libFuzzer itself here.) A process that finds something stops, and
+`-jobs` starts another in its place.
 
 `make-corpus.py` encodes about 1,200 seed requests (every kind, many targets, CPUs, features,
 models, the stand-in modules alone and linked, every allowed pipeline, and some malformed
 requests) with the Python test client, and writes a dictionary of triples, CPU names, features,
 and pipelines, each also with its `u32` length in front so that it can replace a whole string
 field. libFuzzer writes each finding to `crash-<hash>` (or `timeout-`, `oom-`) in the working
-directory; `../coop-fuzz crash-<hash>` reproduces one.
+directory; `../coop-fuzz crash-<hash>` reproduces one. One that doesn't reproduce alone depends
+on what the process did before it, which breaks coop's promise that requests don't affect each
+other: that's a finding too (the first one was LLVM's SPIR-V backend changing `-spirv-ext`; see
+`src/options.cpp`).
 
 Only coop's own code is instrumented for coverage: LLVM's libraries come from the prefix as they
 are, so the fuzzer can't steer by coverage inside LLVM (its assertions and UBSan checks still
