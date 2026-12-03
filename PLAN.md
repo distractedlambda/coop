@@ -208,7 +208,7 @@ modules     = list<bytes> (primary first), bool link_only_needed
    `bytes module`. (Superseded by the spec since session 4, which dropped the vectorization
    options; see open question 9.)
    - `optimize_options` = `string pipeline` (new-PM textual pipeline, as for `opt -passes=`, e.g.
-     `default<O3>`, `default<Oz>`, `lto<O2>`; empty means "no passes", which makes `Optimize` a
+     `default<O3>`, `lto<O2>`; empty means "no passes", which makes `Optimize` a
      link-and-verify request), `option<list<string>> preserve` (if present, internalize every
      defined global except these, before the pipeline), and pipeline tuning options (loop
      vectorization, SLP vectorization, loop unrolling, loop interleaving, merge functions,

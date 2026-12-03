@@ -286,6 +286,18 @@ class PipelineTest(CoopTestCase):
                 self.coop.optimize([LIBRARY], pipeline=pipeline)
             self.assertEqual(cm.exception.code, ErrorCode.INVALID_PIPELINE, pipeline)
 
+    def test_size_levels(self):
+        # LLVM 23 reports these as fatal errors; coop rejects them first (found by fuzzing).
+        for pipeline in ("default<Os>", "default<Oz>", "lto<Oz>", "thinlto-pre-link<Os>",
+                         "function(loop-unroll<Oz>)", "function(loop-unroll<full-unroll-max=8;Os>)",
+                         "function-simplification<Oz>", "globaldce,default<Oz>"):
+            with self.assertRaises(CoopError) as cm:
+                self.coop.optimize([LIBRARY], pipeline=pipeline)
+            self.assertEqual(cm.exception.code, ErrorCode.INVALID_PIPELINE, pipeline)
+            self.assertIn("optimization level O", cm.exception.message)
+        # The process survived all of them.
+        self.coop.optimize([LIBRARY], pipeline="default<O2>")
+
     def test_loop_vectorization(self):
         # On at O2 and O3, off at O1, whatever the tuning options say.
         for level, vectorized in (("O1", False), ("O2", True), ("O3", True)):

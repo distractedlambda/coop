@@ -326,10 +326,12 @@ passes are accurate.
 The `options` say what to run:
 
 - `pipeline` is a pipeline in the textual syntax of LLVM's new pass manager, as `opt -passes=`
-  takes it: e.g., `default<O2>`, `default<Oz>`, `lto<O3>`, or `function(instcombine),globaldce`.
-  An empty pipeline runs no passes, which makes `Optimize` a request to load, link, reconcile,
-  and verify modules (and to convert between bitcode and textual IR). A pipeline that doesn't
-  parse is `invalid_pipeline`. `coop` doesn't restrict which passes a pipeline names: passes that
+  takes it: e.g., `default<O2>`, `lto<O3>`, or `function(instcombine),globaldce`. An empty
+  pipeline runs no passes, which makes `Optimize` a request to load, link, reconcile, and verify
+  modules (and to convert between bitcode and textual IR). A pipeline that doesn't parse is
+  `invalid_pipeline`, and so is one with the optimization level `Os` or `Oz` as a pass parameter
+  (e.g., `default<Oz>`), which LLVM 23 no longer has (and reports as a fatal error): size
+  optimization comes from the `optsize` and `minsize` function attributes instead. `coop` doesn't restrict which passes a pipeline names: passes that
   print write to stderr, and the few that write files (e.g., `dot-cfg`) write them to `coop`'s
   working directory.
 - `preserve`, if present, internalizes the module before the pipeline runs: every function,
