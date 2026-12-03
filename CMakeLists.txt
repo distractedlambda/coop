@@ -31,6 +31,7 @@ set(COOP_LTO "off" CACHE STRING
 set_property(CACHE COOP_LTO PROPERTY STRINGS off thin full)
 option(COOP_LINK_LLVM_DYLIB "Link against libLLVM instead of LLVM's static libraries" OFF)
 option(COOP_SPLIT_DEBUG_INFO "Move coop's debug info into a separate file after linking" OFF)
+option(COOP_FUZZ "Also build coop-fuzz, a libFuzzer target (clang only; see fuzz/README.md)" OFF)
 option(COOP_MIMALLOC "Link mimalloc from the LLVM prefix as the process allocator (default: on for musl)"
   ${coop_musl})
 
@@ -173,20 +174,21 @@ configure_file("${CMAKE_CURRENT_BINARY_DIR}/notices.cpp.new"
 
 #=== coop ==========================================================================================
 
-add_executable(coop
+# Everything but main.cpp, which coop-fuzz replaces.
+set(coop_sources
   src/diagnostics.cpp
   src/handlers/compile.cpp
   src/handlers/info.cpp
   src/handlers/optimize.cpp
   src/handlers/targets.cpp
-  src/main.cpp
   src/modules.cpp
   src/optimize.cpp
   src/protocol.cpp
   src/server.cpp
   src/target.cpp
-  src/wire.cpp
-  "${CMAKE_CURRENT_BINARY_DIR}/notices.cpp")
+  src/wire.cpp)
+
+add_executable(coop ${coop_sources} src/main.cpp "${CMAKE_CURRENT_BINARY_DIR}/notices.cpp")
 target_include_directories(coop PRIVATE src)
 # The hardened release build is `coop-hardened`, so it can ship next to the plain one.
 set(COOP_OUTPUT_NAME "coop" CACHE STRING "File name of the coop executable")
@@ -225,6 +227,23 @@ if(COOP_SPLIT_DEBUG_INFO)
 endif()
 
 install(TARGETS coop)
+
+#=== Fuzzing =======================================================================================
+
+# coop-fuzz runs coop's request handling in-process on libFuzzer's inputs, with ASan on top of the
+# configuration's own sanitizers, and with stand-ins for LLVM's IR parsers and pass pipelines
+# (src/fuzzing.h), which is why coop's sources are compiled again for it.
+if(COOP_FUZZ)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "COOP_FUZZ needs clang, for libFuzzer")
+  endif()
+  add_executable(coop-fuzz ${coop_sources} fuzz/fuzz-requests.cpp fuzz/stand-ins.cpp)
+  target_include_directories(coop-fuzz PRIVATE src)
+  target_link_libraries(coop-fuzz PRIVATE coop_flags coop_llvm)
+  target_compile_definitions(coop-fuzz PRIVATE COOP_VERSION="${PROJECT_VERSION}" COOP_FUZZING)
+  target_compile_options(coop-fuzz PRIVATE -fsanitize=fuzzer-no-link,address)
+  target_link_options(coop-fuzz PRIVATE -fsanitize=fuzzer,address)
+endif()
 
 #=== Tests =========================================================================================
 

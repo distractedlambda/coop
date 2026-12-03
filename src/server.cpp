@@ -118,6 +118,34 @@ bool writeHead(SmallVectorImpl<char> &Head, Status S, ArrayRef<Diagnostic> Diags
 
 } // namespace
 
+void respond(StringRef Body, SmallVectorImpl<char> &Head, SmallVectorImpl<char> &Payload,
+             std::vector<Diagnostic> &Diags) {
+  Payload.clear();
+  Diags.clear();
+  Status S = Status::Ok;
+  {
+    wire::Writer Result(Payload);
+    Error E = handleRequest(Body, Result, Diags);
+    if (E) {
+      S = Status::Error;
+      handleAllErrors(
+        std::move(E),
+        [&](const RequestError &RE) { writeErrorPayload(Payload, RE.code(), RE.text()); },
+        [&](const ErrorInfoBase &EI) {
+          writeErrorPayload(Payload, ErrorCode::InternalError, EI.message());
+        });
+    }
+  }
+
+  if (!writeHead(Head, S, Diags) || Head.size() + Payload.size() > wire::MaxFrameLength) {
+    // Drop the diagnostics, which may be what's too large.
+    std::string Message =
+      formatv("response too large ({0} bytes)", Head.size() + Payload.size()).str();
+    writeHead(Head, Status::Error, {});
+    writeErrorPayload(Payload, ErrorCode::ResponseTooLarge, Message);
+  }
+}
+
 int serve(int InFd, int OutFd) {
   SmallVector<char, 0> Body;
   SmallVector<char, 0> Payload;
@@ -135,30 +163,7 @@ int serve(int InFd, int OutFd) {
 
     runTestHook();
 
-    Payload.clear();
-    Diags.clear();
-    Status S = Status::Ok;
-    {
-      wire::Writer Result(Payload);
-      Error E = handleRequest(StringRef(Body.data(), Body.size()), Result, Diags);
-      if (E) {
-        S = Status::Error;
-        handleAllErrors(
-          std::move(E),
-          [&](const RequestError &RE) { writeErrorPayload(Payload, RE.code(), RE.text()); },
-          [&](const ErrorInfoBase &EI) {
-            writeErrorPayload(Payload, ErrorCode::InternalError, EI.message());
-          });
-      }
-    }
-
-    if (!writeHead(Head, S, Diags) || Head.size() + Payload.size() > wire::MaxFrameLength) {
-      // Drop the diagnostics, which may be what's too large.
-      std::string Message =
-        formatv("response too large ({0} bytes)", Head.size() + Payload.size()).str();
-      writeHead(Head, Status::Error, {});
-      writeErrorPayload(Payload, ErrorCode::ResponseTooLarge, Message);
-    }
+    respond(StringRef(Body.data(), Body.size()), Head, Payload, Diags);
 
     if (Error E = wire::writeFrame(OutFd, {StringRef(Head.data(), Head.size()),
                                            StringRef(Payload.data(), Payload.size())})) {

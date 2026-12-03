@@ -1,6 +1,7 @@
 #include "modules.h"
 
 #include "diagnostics.h"
+#include "fuzzing.h"
 
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/IR/DataLayout.h"
@@ -36,6 +37,13 @@ namespace {
 
 Expected<std::unique_ptr<Module>> parseModule(StringRef Data, unsigned Number,
                                               LLVMContext &Ctx) {
+#ifdef COOP_FUZZING
+  std::optional<StringRef> StandIn = fuzzing::standInModule(Data);
+  if (!StandIn)
+    return requestError(ErrorCode::InvalidModule,
+                        formatv("module {0}: not one of the fuzzer's modules", Number));
+  Data = *StandIn;
+#endif
   // The textual IR parser needs a null-terminated buffer, which a view into a request isn't; the
   // bitcode reader doesn't, and copying a large module would be a waste. The buffer gets no name,
   // so that no made-up name ends up as the module's source file name.

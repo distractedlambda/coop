@@ -35,6 +35,14 @@
       }
     },
     {
+      "name": "fuzz",
+      "inherits": "test",
+      "displayName": "fuzz: the test preset plus coop-fuzz, a libFuzzer target with ASan",
+      "cacheVariables": {
+        "COOP_FUZZ": "ON"
+      }
+    },
+    {
       "name": "release-common",
       "hidden": true,
       "inherits": "base",
@@ -69,6 +77,7 @@
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
     { "name": "test", "configurePreset": "test" },
+    { "name": "fuzz", "configurePreset": "fuzz", "targets": ["coop-fuzz"] },
     { "name": "release", "configurePreset": "release" },
     { "name": "hardened", "configurePreset": "hardened" }
   ]

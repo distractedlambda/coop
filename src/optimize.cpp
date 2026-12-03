@@ -1,6 +1,7 @@
 #include "optimize.h"
 
 #include "diagnostics.h"
+#include "fuzzing.h"
 #include "modules.h"
 
 #include "llvm/ADT/StringSet.h"
@@ -108,6 +109,12 @@ Error optimize(Module &M, TargetMachine *TM, const OptimizeOptions &Options,
   PB.registerLoopAnalyses(LAM);
   PB.crossRegisterProxies(LAM, FAM, CGAM, MAM);
 
+#ifdef COOP_FUZZING
+  if (!fuzzing::isAllowedPipeline(Options.Pipeline))
+    return requestError(ErrorCode::InvalidPipeline,
+                        formatv("invalid pipeline '{0}': not one of the fuzzer's pipelines",
+                                Options.Pipeline));
+#endif
   ModulePassManager MPM;
   if (Error E = PB.parsePassPipeline(MPM, Options.Pipeline))
     return requestError(ErrorCode::InvalidPipeline,
