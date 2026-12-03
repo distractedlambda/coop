@@ -244,6 +244,27 @@ class DescribeTargetTest(CoopTestCase):
         self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'gfx1100' isn't of subarchitecture",
                          triple="amdgpu9-amd-amdhsa", cpu="gfx1100")
 
+    def test_unsupported_triples(self):
+        # LLVM accepts these, then asserts or reports a fatal error.
+        for triple in ("armv7-unknown-linux-gnueabi-coff", "spirv64v1.3-unknown-elf",
+                       "x86_64-unknown-linux-gnu-macho", "aarch64_be-unknown-linux-gnu-macho",
+                       "riscv64-unknown-linux-gnu-xcoff", "thumbv7-pc-windows-msvc-elf",
+                       "armeb-pc-windows-msvc", "thumbeb-apple-ios", "powerpc-apple-macosx",
+                       "powerpc64le-ibm-aix"):
+            with self.subTest(triple=triple):
+                self.assertError(ErrorCode.UNSUPPORTED, "can't target", triple=triple)
+        # The default object format, named or not, and a few others that work.
+        for triple, fmt in (("riscv32-unknown-elf", ObjectFormat.ELF),
+                            ("x86_64-unknown-linux-gnu-elf", ObjectFormat.ELF),
+                            ("x86_64-pc-windows-msvc-coff", ObjectFormat.COFF),
+                            ("x86_64-pc-windows-elf", ObjectFormat.ELF),
+                            ("aarch64-apple-macosx-elf", ObjectFormat.ELF),
+                            ("thumbv7em-apple-unknown-macho", ObjectFormat.MACHO),
+                            ("arm64-unknown-unknown-macho", ObjectFormat.MACHO),
+                            ("powerpc64-ibm-aix", ObjectFormat.XCOFF)):
+            with self.subTest(triple=triple):
+                self.assertEqual(self.coop.describe_target(triple)["object_format"], fmt)
+
     def test_arm_architectures(self):
         # LLVM parses any architecture starting with "arm" or "thumb" as ARM or Thumb, and its
         # code generator crashes on some of the ones it doesn't know.

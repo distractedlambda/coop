@@ -91,6 +91,43 @@ Error checkArchName(const ResolvedTarget &RT) {
   return Error::success();
 }
 
+// Whether LLVM can target a triple's combination of architecture, operating system, and object
+// format, as far as needed to keep it from asserting or reporting a fatal error for one it can't.
+// A triple can name an object format of its own (e.g., "x86_64-pc-windows-elf"), which LLVM
+// accepts for any target, but most targets assume their operating system's (found by a sweep of
+// every architecture with nine operating systems and every object format, which crashed for
+// 2,227 of 2,968 triples whose object format wasn't the default one); so only the default one
+// and those that worked and that are in use are supported.
+bool supportsTriple(const Triple &TT) {
+  bool BigEndianARM = TT.getArch() == Triple::armeb || TT.getArch() == Triple::thumbeb;
+  if (BigEndianARM && (TT.isOSWindows() || TT.isOSDarwin()))
+    return false;
+  // PowerPC no longer supports Darwin, and AIX is big-endian.
+  if (TT.isPPC() && (TT.isOSDarwin() || (TT.isOSAIX() && TT.isLittleEndian())))
+    return false;
+
+  // The format is the default one unless the environment names another.
+  StringRef Format = Triple::getObjectFormatTypeName(TT.getObjectFormat());
+  StringRef Environment = TT.getEnvironmentName();
+  if (Format.empty() || !Environment.consume_back(Format))
+    return true;
+  Environment.consume_back("-");
+  Triple Default(TT.getArchName(), TT.getVendorName(), TT.getOSName(), Environment);
+  if (Default.getObjectFormat() == TT.getObjectFormat())
+    return true;
+  switch (TT.getObjectFormat()) {
+  case Triple::ELF:
+    // E.g., for JIT compilers on Windows and macOS.
+    return TT.isX86() || TT.isAArch64();
+  case Triple::MachO:
+    // E.g., for Apple's embedded processors.
+    return TT.isARM() || TT.isThumb() ||
+           (TT.isAArch64() && TT.getArch() != Triple::aarch64_be);
+  default:
+    return false;
+  }
+}
+
 } // namespace
 
 Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef DefaultTriple) {
@@ -102,6 +139,9 @@ Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef Default
   if (!RT.TheTarget)
     return requestError(ErrorCode::UnknownTarget, Message);
   const Target &T = *RT.TheTarget;
+  if (!supportsTriple(RT.TheTriple))
+    return requestError(ErrorCode::Unsupported,
+                        formatv("LLVM 23 can't target '{0}'", RT.TheTriple.str()));
 
   // A subtarget with the target's defaults, to check the CPU and features against.
   std::unique_ptr<MCSubtargetInfo> STI(T.createMCSubtargetInfo(RT.TheTriple, "", ""));

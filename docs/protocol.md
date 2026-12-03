@@ -133,7 +133,13 @@ target_spec = option<string> triple    -- absent: the request kind's default
 
 1. The triple, if present, is normalized the way LLVM normalizes triples (e.g., `x86_64-linux-gnu`
    becomes `x86_64-unknown-linux-gnu`) and picks the registered target that LLVM's target registry
-   matches to it. If there is none, the error is `unknown_target`.
+   matches to it. If there is none, the error is `unknown_target`. A combination of
+   architecture, operating system, and object format that LLVM 23 accepts but crashes on is
+   `unsupported`: an object format named in the triple's environment (e.g.,
+   `x86_64-pc-windows-elf`) must be the triple's default one, except that x86 and AArch64 can
+   also have ELF, and ARM, Thumb, and little-endian AArch64 can also have Mach-O; and big-endian
+   ARM and Thumb can't be for Windows or Darwin, PowerPC can't be for Darwin, and AIX can't be
+   little-endian.
 2. A nonempty `cpu` other than `native` must be one of the target's CPU names (as
    `DescribeTarget` lists them) or an alias the target accepts for one (e.g., AArch64 takes
    `apple-m1` for `apple-a14`), or the error is `invalid_target_spec`. An empty `cpu` leaves the
@@ -157,11 +163,10 @@ target_spec = option<string> triple    -- absent: the request kind's default
    subarchitecture than the triple's.
 
 Beyond that, LLVM's triples are lenient, and so is `coop`: a vendor, operating system, or
-environment that LLVM doesn't recognize counts as unknown rather than as an error. Some unusual
-combinations that LLVM accepts this way crash it later on (e.g., an object format that the
-operating system's code doesn't expect, as in `armv7-unknown-linux-gnueabi-coff`); `coop`
-rejects the ones listed [below](#target-machines) and otherwise trusts its client to name
-targets that LLVM supports.
+environment that LLVM doesn't recognize counts as unknown rather than as an error. The checks
+above (and those of [target machines](#target-machines)) cover the combinations that crashed
+LLVM when every architecture was tried with nine operating systems and every object format, but
+not necessarily every unusual triple that LLVM accepts.
 
 ### Modules
 
