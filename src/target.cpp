@@ -13,6 +13,7 @@
 #include "llvm/TargetParser/AMDGPUTargetParser.h"
 #include "llvm/TargetParser/ARMTargetParser.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/TargetParser/RISCVISAInfo.h"
 
 #include <algorithm>
 #include <vector>
@@ -88,6 +89,41 @@ Error checkArchName(const ResolvedTarget &RT) {
     return requestError(ErrorCode::InvalidTargetSpec,
                         formatv("CPU '{0}' isn't of subarchitecture '{1}'", RT.CPU,
                                 TT.getArchName()));
+  return Error::success();
+}
+
+// RISC-V's code generator reports fatal errors for a CPU and features that don't make a valid ISA
+// for the triple (RISCVBaseInfo.cpp): an XLEN other than the triple's ("RV64 target requires an
+// RV64 CPU"), and extensions that RISCVISAInfo rejects together or for that XLEN (e.g., "'zcf' is
+// only supported for 'rv32'"). This makes the same checks the same way, on the subtarget that the
+// spec describes.
+Error checkRISCVISA(const ResolvedTarget &RT) {
+  const Triple &TT = RT.TheTriple;
+  if (!TT.isRISCV())
+    return Error::success();
+  std::unique_ptr<MCSubtargetInfo> STI(
+    RT.TheTarget->createMCSubtargetInfo(TT, RT.CPU, RT.Features));
+  if (!STI)
+    return Error::success();
+  bool RV32 = STI->checkFeatures("+32bit"), RV64 = STI->checkFeatures("+64bit");
+  if (RV32 && RV64)
+    return requestError(ErrorCode::InvalidTargetSpec,
+                        "the CPU and features make both RV32 and RV64");
+  // Some CPUs (e.g., "rocket", only for tuning) make neither.
+  if (!(TT.isArch64Bit() ? RV64 : RV32))
+    return requestError(ErrorCode::InvalidTargetSpec,
+                        formatv("'{0}' is {1}, but the CPU and features don't make {1}", TT.str(),
+                                TT.isArch64Bit() ? "RV64" : "RV32"));
+  std::vector<std::string> Extensions;
+  const FeatureBitset &Bits = STI->getFeatureBits();
+  for (const SubtargetFeatureKV &F : STI->getAllProcessorFeatures())
+    if (Bits[F.Value] && RISCVISAInfo::isSupportedExtensionFeature(F.key()))
+      Extensions.push_back(std::string("+") + F.key());
+  auto ISA = RISCVISAInfo::parseFeatures(RV64 ? 64 : 32, Extensions);
+  if (!ISA)
+    return requestError(ErrorCode::InvalidTargetSpec,
+                        formatv("the CPU and features don't make a valid RISC-V ISA: {0}",
+                                toString(ISA.takeError())));
   return Error::success();
 }
 
@@ -193,6 +229,8 @@ Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef Default
     return std::move(E);
   RT.Features = join(Features, ",");
   if (Error E = checkArchName(RT))
+    return std::move(E);
+  if (Error E = checkRISCVISA(RT))
     return std::move(E);
   return RT;
 }

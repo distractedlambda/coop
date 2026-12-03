@@ -266,6 +266,26 @@ class DescribeTargetTest(CoopTestCase):
             with self.subTest(triple=triple):
                 self.assertEqual(self.coop.describe_target(triple)["object_format"], fmt)
 
+    def test_riscv_isas(self):
+        # RISC-V's code generator reports a fatal error for a CPU and features that don't make a
+        # valid ISA for the triple.
+        rv32, rv64 = "riscv32-unknown-elf", "riscv64-unknown-linux-gnu"
+        for triple, cpu, features, pattern in (
+                (rv64, "sifive-e31", "", "is RV64, but the CPU and features don't make RV64"),
+                (rv64, "", "-64bit", "is RV64, but"),
+                (rv32, "sifive-u74", "", "is RV32, but"),
+                (rv64, "rocket", "", "is RV64, but"),
+                (rv32, "rocket", "", "is RV32, but"),
+                (rv32, "", "+64bit", "both RV32 and RV64"),
+                (rv64, "", "+zcf", "valid RISC-V ISA: 'zcf'"),
+                (rv64, "", "+m,+xqci,+d", "valid RISC-V ISA: 'xqci'")):
+            with self.subTest(triple=triple, cpu=cpu, features=features):
+                self.assertError(ErrorCode.INVALID_TARGET_SPEC, pattern, triple=triple, cpu=cpu,
+                                 features=features)
+        for triple, cpu, features in ((rv32, "sifive-e31", "+xqci"), (rv64, "sifive-u74", ""),
+                                      (rv64, "generic-rv64", "+zcb"), (rv32, "", "+zcf")):
+            self.coop.describe_target(triple, cpu=cpu, features=features)
+
     def test_arm_architectures(self):
         # LLVM parses any architecture starting with "arm" or "thumb" as ARM or Thumb, and its
         # code generator crashes on some of the ones it doesn't know.

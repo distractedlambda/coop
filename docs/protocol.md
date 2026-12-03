@@ -164,6 +164,12 @@ target_spec = option<string> triple    -- absent: the request kind's default
    fine) is `invalid_target_spec`, and so are an AMDGPU subarchitecture that LLVM doesn't know
    (e.g., `amdgpu12.7`, where `amdgpu9` and `amdgcn` are fine) and a CPU of another AMDGPU
    subarchitecture than the triple's.
+6. For RISC-V, the CPU and features together must make a valid ISA for the triple, as LLVM's
+   RISC-V code generator requires (it reports a fatal error otherwise), or the spec is
+   `invalid_target_spec`: they must make the triple's XLEN (`riscv64` needs the feature `64bit`,
+   so an RV32 CPU such as `sifive-e31`, a CPU only for tuning such as `rocket`, and `-64bit` are
+   errors), and LLVM's RISC-V ISA parser must accept the extensions they enable together (e.g.,
+   `+zcf` is only for RV32).
 
 Beyond that, LLVM's triples are lenient, and so is `coop`: a vendor, operating system, or
 environment that LLVM doesn't recognize counts as unknown rather than as an error. The checks
