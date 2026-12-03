@@ -254,7 +254,7 @@ because @tt{coop} keeps no state between requests).
     ~merge_functions:
       merge_functions :: Boolean || matching(#'default) = #'default,
     ~inliner_threshold:
-      inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF)) = #false,
+      inliner_threshold :: maybe(Int.in(-1, 1_000_000)) = #false,
     ~output: output :: Any.of(#'bitcode, #'text) = #'bitcode,
   ) :: coop.Optimized
 ){
@@ -345,7 +345,7 @@ because @tt{coop} keeps no state between requests).
     ~merge_functions:
       merge_functions :: Boolean || matching(#'default) = #'default,
     ~inliner_threshold:
-      inliner_threshold :: maybe(Int.in(-1, 0x7FFFFFFF)) = #false,
+      inliner_threshold :: maybe(Int.in(-1, 1_000_000)) = #false,
     ~output: output :: Any.of(#'object, #'assembly) = #'object,
     ~opt_level: opt_level :: coop.OptLevel = #'default,
     ~reloc_model: reloc_model :: maybe(coop.RelocModel) = #false,

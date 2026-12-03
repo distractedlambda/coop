@@ -38,8 +38,10 @@ OptimizeOptions readOptimizeOptions(wire::Reader &R) {
   O.MergeFunctions = R.optionalBoolean();
   if (R.optionTag()) {
     int32_t Threshold = R.i32();
-    // LLVM asserts that thresholds aren't negative; -1 means the default.
-    if (!R.failed() && Threshold < -1)
+    // LLVM asserts that thresholds aren't negative; -1 means the default. LLVM's inline cost
+    // analysis multiplies the threshold in an int, by up to 11 (AMDGPU's and NVPTX's threshold
+    // multiplier) and then 150 (the vector bonus percentage), so larger ones overflow.
+    if (!R.failed() && (Threshold < -1 || Threshold > MaxInlinerThreshold))
       R.fail(formatv("invalid inliner threshold {0}", Threshold));
     O.InlinerThreshold = Threshold;
   }

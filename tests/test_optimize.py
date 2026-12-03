@@ -316,7 +316,8 @@ class PipelineTest(CoopTestCase):
         self.assertEqual(out.count("add <4 x i32>"), 1)
 
     def test_inliner_threshold(self):
-        for threshold, inlined in ((None, True), (-1, True), (0, False), (1000, True)):
+        for threshold, inlined in ((None, True), (-1, True), (0, False), (1000, True),
+                                   (1_000_000, True)):
             out = self.coop.optimize(
                 [CALLEE], pipeline="default<O2>", inliner_threshold=threshold).result
             self.assertEqual("call i32 @callee" not in out, inlined, threshold)
@@ -387,9 +388,10 @@ class DecodingTest(CoopTestCase):
         e.raw(bytes(3))
         self.assert_malformed(e.build(), "invalid bool 7")
 
-    def test_negative_inliner_threshold(self):
-        # LLVM asserts that thresholds aren't negative; -1 means the default.
-        for threshold in (-2, -100, -2**31):
+    def test_invalid_inliner_threshold(self):
+        # LLVM asserts that thresholds aren't negative (-1 means the default), and its arithmetic
+        # overflows for large ones.
+        for threshold in (-2, -100, -2**31, 1_000_001, 2**31 - 1):
             self.assert_malformed(
                 optimize_body([LIBRARY], inliner_threshold=threshold),
                 f"invalid inliner threshold {threshold}")

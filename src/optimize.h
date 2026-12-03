@@ -21,6 +21,9 @@ class TargetMachine;
 
 namespace coop {
 
+/// The largest inliner_threshold a request may have.
+constexpr int32_t MaxInlinerThreshold = 1000000;
+
 /// An optimize_options structure, as views into the request's data.
 struct OptimizeOptions {
   llvm::StringRef Pipeline;

@@ -372,8 +372,10 @@ The `options` say what to run:
 - The rest are LLVM's pipeline tuning options, which `default<...>` and the other preset pipelines
   consult; an absent option has its default (LLVM's, listed above). `inliner_threshold`
   overrides the inliner's threshold, and -1 means the default for the pipeline's optimization
-  level. LLVM's command-line options can change some defaults too (e.g., coop's command line can
-  include `-enable-merge-functions`).
+  level; it must be from -1 to 1,000,000, or the request is `malformed_request` (LLVM asserts
+  that thresholds aren't negative, and its arithmetic overflows for much larger ones). LLVM's
+  command-line options can change some defaults too (e.g., coop's command line can include
+  `-enable-merge-functions`).
 - Loop and SLP vectorization aren't options: LLVM's preset pipelines turn both on at `O2` and
   `O3` and off at `O0` and `O1` (as clang does). A pipeline can control them by naming its passes
   itself (e.g., `loop-vectorize<vectorize-forced-only>`, as in the expanded pipeline that
