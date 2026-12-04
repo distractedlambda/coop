@@ -3,8 +3,8 @@
 // leaves these to LLVM: it checks requests only for what a release build of LLVM would get
 // wrong quietly, or with undefined behavior (docs/protocol.md lists the known fatal errors). But
 // a fuzzer stops at every crash, so without these it would find them again and again rather
-// than anything new. Each was a finding of coop-fuzz or of a sweep (PLAN.md's session log), and
-// each comment quotes LLVM's message.
+// than anything new. Each was a finding of coop-fuzz or of a sweep, and each comment quotes
+// LLVM's message.
 
 #include "fuzzing.h"
 #include "protocol.h"

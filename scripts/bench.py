@@ -3,9 +3,9 @@
 Compile request several times (by default, `default<O2>` and an object file for the module's
 triple), and prints how long each request took, the total, and the process's peak RSS.
 
-The input is a module (bitcode or textual IR); PLAN.md describes the usual one,
-.llvm/bench/ScalarEvolution.bc, which is LLVM's ScalarEvolution.cpp compiled to bitcode at -O0
-(without optnone). For comparing builds, run this under hyperfine, e.g.:
+The input is a module (bitcode or textual IR); the usual one is .llvm/bench/ScalarEvolution.bc,
+which is LLVM's ScalarEvolution.cpp compiled to bitcode at -O0 (without optnone), and PLAN.md has
+reference numbers for it. For comparing builds, run this under hyperfine, e.g.:
 
     hyperfine 'scripts/bench.py --coop build/release/coop' 'scripts/bench.py --coop build/dev/coop'
 

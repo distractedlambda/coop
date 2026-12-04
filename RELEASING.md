@@ -91,8 +91,7 @@ Register the nine packages on pkgs.racket-lang.org, each with the source
 - To rehearse what the catalog does across releases, serve fake releases and a catalog over HTTP:
   catalog entries are files `pkg/<name>` holding a hash table with `source`, `checksum`, and
   optionally `versions`, and a server that redirects `releases/latest/download/<file>` to a
-  release's directory stands in for GitHub. (The catalog's URL must end in `/`.) PLAN.md's
-  session log has the scenarios that were checked this way.
+  release's directory stands in for GitHub. (The catalog's URL must end in `/`.)
 - A prerelease tag (e.g., `v<version>-test`, with the current version) exercises the `release`
   job without changing the version; delete the draft and the tag afterwards.
 
