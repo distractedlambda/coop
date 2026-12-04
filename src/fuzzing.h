@@ -33,6 +33,11 @@ llvm::Error avoidFatalTargetSpec(const ResolvedTarget &RT);
 /// to report a fatal error for with \p RT, which coop itself leaves to LLVM.
 llvm::Error avoidFatalABI(const ResolvedTarget &RT, llvm::StringRef ABIName);
 
+/// Fails with unsupported for a relocation or code model that LLVM is known to report a fatal
+/// error for with \p RT, which coop itself leaves to LLVM.
+llvm::Error avoidFatalModels(const ResolvedTarget &RT, std::optional<llvm::Reloc::Model> RM,
+                             std::optional<llvm::CodeModel::Model> CM);
+
 } // namespace coop::fuzzing
 
 #endif // COOP_FUZZING

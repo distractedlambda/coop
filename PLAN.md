@@ -134,8 +134,10 @@ rhombus/coop-hardened/              depends on the hardened executables' package
   even though it crashes the process; `docs/protocol.md` lists the known ones ("Fatal errors
   that coop leaves to LLVM"), and `coop-fuzz` keeps them from LLVM so it can find new things
   (`fuzz/known-fatal-errors.cpp`). Every finding stays written down either way (in
-  `docs/protocol.md`). The relocation- and code-model checks predate this policy (open
-  question 4).
+  `docs/protocol.md`). The relocation- and code-model checks follow it too (the user's
+  decision, 2026-12-04). One exception remains: the object-format rule for triples also rejects
+  ~880 combinations that are fatal errors, because telling them apart from the ~2,000 that crash
+  or compile quietly would take a much more complicated rule.
 
 ### Source structure
 
@@ -150,16 +152,14 @@ rhombus/coop-hardened/              depends on the hardened executables' package
 - `options.{h,cpp}`: the `cl::opt`s that LLVM changes while working, recorded from the
   command line and restored before each request.
 - `fuzzing.h`: what a `COOP_FUZZING` build (only `coop-fuzz`) substitutes for LLVM's
-  IR parsers and arbitrary pipelines (implemented in `fuzz/stand-ins.cpp`), and the requests
-  that LLVM is known to report fatal errors for, which it keeps from LLVM
-  (`fuzz/known-fatal-errors.cpp`).
+@@nothing@@
 - `modules.{h,cpp}`: decoding `modules`, loading, linking, verification, triple/data-layout
   reconciliation.
 - `optimize.{h,cpp}`: decoding `optimize_options`, internalizing, and running a pipeline, shared by
   `Optimize` and `Compile`.
 - `target.{h,cpp}`: target-spec decoding and resolution, and `TargetMachine`
   construction, including the module-flag defaults and the checks of relocation and code models
-  that keep LLVM from reporting fatal errors for ones a target lacks.
+  that keep LLVM from quietly compiling ones a target lacks.
 - `diagnostics.{h,cpp}`: the context diagnostic handler, which appends to the response's
   diagnostics (respecting LLVM's remark filters) and keeps error diagnostics from exiting.
 - `handlers/{info,targets,optimize,compile}.cpp`: one file per request kind.
@@ -317,9 +317,9 @@ executables are 118 MB and 147 MB (23 MB and 31 MB as `.tar.xz`).
   LLVM's IR parsers for a fixed set of textual-IR stand-in modules (a module must be one byte
   selecting one) and allows only a fixed set of pipelines, so that it stays in coop's code;
   target specs, models, linking, optimization, and codegen are real, except that it turns away
-  the target specs and ABIs that LLVM is known to report fatal errors for. `fuzz/make-corpus.py`
-  writes ~1,200 seed requests and a dictionary; [`fuzz/README.md`](fuzz/README.md) has the
-  commands. The last round before the 2026-12-03 checks policy found nothing in ~45M requests
+  the target specs, ABIs, and models that LLVM is known to report fatal errors for.
+  `fuzz/make-corpus.py` writes ~1,200 seed requests and a dictionary;
+  [`fuzz/README.md`](fuzz/README.md) has the commands. The last round before the 2026-12-03 checks policy found nothing in ~45M requests
   (15 minutes, 7 workers, ~11k requests/s each); coverage of coop's code had leveled off at
   1,575 edges.
 - The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 124 checks) that
@@ -526,13 +526,6 @@ removed; their answers are in the design sections above.)
    the same either way.
 3. Is the GitHub repo public? Free `ubuntu-24.04-arm` runners and the larger free Linux runner
    sizes are for public repos. **Assume public.**
-4. Should the relocation- and code-model checks follow the policy of 2026-12-03 too (see
-   [Per-request processing](#per-request-processing))? Some of them guard only against
-   LLVM's fatal errors (e.g., the tiny code model on x86-64), and others against assertions
-   (e.g., i386 with the large model). **Leave them as they are**; the policy was stated for
-   the fuzzer's findings. Likewise, the object-format rule for triples also rejects ~880
-   combinations that are fatal errors, because telling them apart from the ~2,000 that crash
-   or compile quietly would take a much more complicated rule.
 
 ## Roadmap
 
@@ -546,7 +539,8 @@ Rhombus library, and hardening (fuzzing, stress tests, README). What is left of 
 ### First release — waiting on the user
 - [ ] User pushes and reports on CI since its last reported run (the cached coop builds and the
       `rhombus` jobs, license notices, the Rhombus packages and their `packages` jobs, draft
-      releases with the catalog archive, checkout credentials, and the checks policy).
+      releases with the catalog archive, checkout credentials, and the checks policy, also
+      for relocation and code models).
 - [ ] User pushes a prerelease tag (`v<version>-test`) to try the `release` job.
 - [ ] First release, and registering the packages in the catalog (see `RELEASING.md`).
 
@@ -590,3 +584,27 @@ Rhombus library, and hardening (fuzzing, stress tests, README). What is left of 
 Newest last. The entries for sessions 0–9 and their follow-ups (2026-11-28 to 2026-12-03) were
 removed once their work was done; the design sections above keep what they decided, and this
 file's git history has them in full.
+
+### 2026-12-04: relocation and code models under the checks policy
+
+- The user decided that the relocation- and code-model checks follow the policy of 2026-12-03
+  (open question 4, now removed). Measured with a copy of coop without the checks: every pair of
+  relocation and code models, on 56 triples (every architecture with a code generator, plus
+  Darwin, Windows, AIX, z/OS, and x32 variants), compiling six modules (arithmetic, globals,
+  calls, a switch, floating point, TLS) to objects and assembly, against `dev` (Fedora's
+  release `libLLVM`, standing in for `release`) and `test` (~25k requests each).
+- What stays checked: ROPI/RWPI outside ARM and Thumb ELF (quietly compiled by release builds,
+  and a segfault on i686 Linux); the large code model on 32-bit x86, and medium and large on
+  32-bit PowerPC ELF (assertions in `test`, quietly compiled by `release`). Everything else that
+  coop rejected is a fatal error in release builds: tiny and kernel models nearly everywhere,
+  AArch64's, LoongArch's, and XCore's own rules, and non-PIC on AIX when making the
+  `TargetMachine`; AIX's medium model at the first TOC access (code without one compiles
+  correctly). `fuzz/known-fatal-errors.cpp` keeps them from the fuzzer (`avoidFatalModels`);
+  a 4-minute round with 7 workers (17M requests) found nothing.
+- New findings of the sweep, all fatal errors in release builds and so left to LLVM (listed in
+  `docs/protocol.md`): AArch64's large model with non-local-exec TLS; x32's large model with
+  calls (and more with PIC); MSP430's PIC with jump tables; z/OS's PIC with TLS. M68k isn't in
+  LLVM's `all`, so its rule went away.
+- Not a model problem, and left for later: `thumbv7m-apple-macho` (ARM Mach-O without an OS)
+  with thread-local variables fails an assertion in `test` ("Only ELF implemented here") and
+  compiles quietly in release builds, for every model.

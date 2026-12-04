@@ -395,9 +395,10 @@ because @tt{coop} keeps no state between requests).
     the relocation and code models, where @rhombus(#false)
     leaves the choice to the module (its @tt{"PIC Level"}
     and @tt{"Code Model"} module flags, as LLVM's LTO does)
-    or else to the target; a model that the target doesn't
-    support is @rhombus(#'unsupported), rather than the
-    fatal error that LLVM would report; and},
+    or else to the target; most models that a target
+    doesn't support are fatal errors (see below), but those
+    that LLVM would compile anyway (e.g., the large code
+    model for 32-bit x86) are @rhombus(#'unsupported); and},
 
     @item{@rhombus(function_sections) and
     @rhombus(data_sections) put every function and every
@@ -421,13 +422,15 @@ because @tt{coop} keeps no state between requests).
   crash @tt{coop}, and so throw
   @rhombus(coop.Crash, ~class); most notably, IR that the
   target's instruction selection can't handle (@tt{LLVM
-  ERROR: Cannot select: ...}). So do some target specs and
-  ABIs that LLVM reliably reports as fatal errors, which
-  @tt{coop} leaves to LLVM (rather than checking for them
-  itself, as it does for those that LLVM would get wrong
-  quietly); e.g., a RISC-V CPU and features that don't make
-  a valid ISA for the triple. @tt{docs/protocol.md} lists
-  the ones that are known (as of LLVM 23).
+  ERROR: Cannot select: ...}). So do some target specs,
+  ABIs, and relocation and code models that LLVM reliably
+  reports as fatal errors, which @tt{coop} leaves to LLVM
+  (rather than checking for them itself, as it does for
+  those that LLVM would get wrong quietly); e.g., a RISC-V
+  CPU and features that don't make a valid ISA for the
+  triple, or the tiny code model for x86-64.
+  @tt{docs/protocol.md} lists the ones that are known (as
+  of LLVM 23).
 }
 
 @//=============================================================================
@@ -597,7 +600,8 @@ because @tt{coop} keeps no state between requests).
   models, and code models. The ROPI and RWPI relocation
   models (alone or together) exist only for ARM and Thumb
   ELF; most targets support only some code models, and
-  @tt{docs/protocol.md} lists which ones (as of LLVM 23).
+  @tt{docs/protocol.md} lists which ones (as of LLVM 23)
+  and what happens for the others.
 }
 
 @doc(

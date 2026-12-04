@@ -1,10 +1,11 @@
 """Tests of the Compile request."""
 
+import signal
 import struct
 
 from coop_client import (
-    CodeModel, CoopCrash, CoopError, Encoder, ErrorCode, OptLevel, OutputKind, RelocModel,
-    RequestKind, Severity, compile_body, encode_modules, encode_target_spec)
+    EXIT_FATAL_ERROR, CodeModel, CoopCrash, CoopError, Encoder, ErrorCode, OptLevel, OutputKind,
+    RelocModel, RequestKind, Severity, compile_body, encode_modules, encode_target_spec)
 from harness import CoopTestCase
 from test_targets import ARCHES
 
@@ -406,33 +407,107 @@ class ErrorTest(CoopTestCase):
         self.assertEqual([d.severity for d in e.diagnostics], [Severity.ERROR])
 
     def test_unsupported_code_models(self):
+        # These fail assertions during code generation, and without assertions LLVM quietly
+        # compiles them (32-bit x86's large model, and 32-bit PowerPC ELF's medium and large
+        # models with PIC).
         cases = [
-            ("x86_64-unknown-linux-gnu", CodeModel.TINY),
             ("i386-unknown-linux-gnu", CodeModel.LARGE),
-            ("aarch64-unknown-linux-gnu", CodeModel.KERNEL),
-            ("aarch64-unknown-linux-gnu", CodeModel.MEDIUM),
-            ("aarch64-apple-macosx14.0.0", CodeModel.TINY),
-            ("riscv64-unknown-linux-gnu", CodeModel.TINY),
+            ("i686-pc-windows-msvc", CodeModel.LARGE),
             ("powerpc-unknown-linux-gnu", CodeModel.MEDIUM),
-            ("powerpc64-ibm-aix", CodeModel.MEDIUM),
-            ("wasm32-unknown-unknown", CodeModel.KERNEL),
+            ("powerpcle-unknown-linux-gnu", CodeModel.LARGE),
         ]
         for triple, model in cases:
             with self.subTest(triple=triple, model=model.name):
                 self.assertError(ErrorCode.UNSUPPORTED, f"the {model.name.lower()} code model",
                                  target={"triple": triple}, code_model=model)
+        # AIX is the 32-bit PowerPC that has the large model.
+        self.coop.compile([ADDRESS], target={"triple": "powerpc-ibm-aix"},
+                          code_model=CodeModel.LARGE)
 
     def test_unsupported_code_model_from_module(self):
-        ir = with_flags(ARITH, 'i32 1, !"Code Model", i32 0')  # tiny
-        self.assertError(ErrorCode.UNSUPPORTED, "tiny code model", modules=[ir], target=X86_64)
+        ir = with_flags(ARITH, 'i32 1, !"Code Model", i32 4')  # large
+        self.assertError(ErrorCode.UNSUPPORTED, "large code model", modules=[ir],
+                         target={"triple": "i386-unknown-linux-gnu"})
+
+    def test_fatal_code_models(self):
+        # LLVM reports fatal errors for these code models when it makes the target machine, which
+        # coop leaves to LLVM: usage errors for most targets, but internal errors (which abort)
+        # for AArch64, LoongArch, and XCore.
+        cases = [
+            ("x86_64-unknown-linux-gnu", CodeModel.TINY,
+             "target does not support the tiny CodeModel"),
+            ("riscv64-unknown-linux-gnu", CodeModel.TINY,
+             "Target does not support the tiny CodeModel"),
+            ("wasm32-unknown-unknown", CodeModel.KERNEL,
+             "Target does not support the kernel CodeModel"),
+            ("powerpc64le-unknown-linux-gnu", CodeModel.KERNEL,
+             "Target does not support the kernel CodeModel"),
+        ]
+        internal = [
+            ("aarch64-unknown-linux-gnu", CodeModel.KERNEL,
+             "Only small, tiny and large code models are allowed on AArch64"),
+            ("aarch64-unknown-linux-gnu", CodeModel.MEDIUM,
+             "Only small, tiny and large code models are allowed on AArch64"),
+            ("aarch64-apple-macosx14.0.0", CodeModel.TINY,
+             "tiny code model is only supported on ELF"),
+            ("loongarch64-unknown-linux-gnu", CodeModel.TINY,
+             "Only small, medium and large code models are allowed on LoongArch"),
+            ("loongarch32-unknown-elf", CodeModel.LARGE, "Large code model requires LA64"),
+            ("xcore-unknown-unknown", CodeModel.MEDIUM,
+             "Target only supports CodeModel Small or Large"),
+        ]
+        for (triple, model, message), status in (
+                [(case, EXIT_FATAL_ERROR) for case in cases] +
+                [(case, -signal.SIGABRT) for case in internal]):
+            with self.subTest(triple=triple, model=model.name):
+                self.assertKnownCrash(
+                    lambda coop: coop.compile([ARITH], target={"triple": triple},
+                                              code_model=model),
+                    message, status)
+        # Likewise for one from the module, also in Optimize, which makes a target machine too.
+        tiny = with_flags(ARITH, 'i32 1, !"Code Model", i32 0')
+        for request in (lambda coop: coop.compile([tiny], target=X86_64),
+                        lambda coop: coop.optimize([tiny], target=X86_64)):
+            self.assertKnownCrash(request, "target does not support the tiny CodeModel")
+
+    def test_fatal_code_models_in_codegen(self):
+        # These code models are fatal errors only when they would matter: AIX has no medium model,
+        # for TOC accesses; AArch64's large model has only local-exec TLS; and x32's large model
+        # can't call.
+        aix = {"triple": "powerpc64-ibm-aix"}
+        self.coop.compile([ARITH], target=aix, code_model=CodeModel.MEDIUM)
+        self.assertKnownCrash(
+            lambda coop: coop.compile([ADDRESS], target=aix, code_model=CodeModel.MEDIUM),
+            "Medium code model is not supported on AIX.", status=None)
+        tls = """
+            @t = external thread_local global i32
+            define ptr @f() {
+              ret ptr @t
+            }
+            """
+        aarch64 = {"triple": "aarch64-unknown-linux-gnu"}
+        self.coop.compile([ADDRESS], target=aarch64, code_model=CodeModel.LARGE)
+        self.assertKnownCrash(
+            lambda coop: coop.compile([tls], target=aarch64, code_model=CodeModel.LARGE),
+            "ELF TLS only supported in small memory model", status=None)
+        x32 = {"triple": "x86_64-unknown-linux-gnux32"}
+        self.coop.compile([ADDRESS], target=x32, code_model=CodeModel.LARGE)
+        self.assertKnownCrash(
+            lambda coop: coop.compile([PROLOGUE], target=x32, code_model=CodeModel.LARGE),
+            "Cannot select", status=None)
 
     def test_unsupported_reloc_models(self):
         for model in (RelocModel.ROPI, RelocModel.RWPI, RelocModel.ROPI_RWPI):
             with self.subTest(model=model.name):
                 self.assertError(ErrorCode.UNSUPPORTED, "relocation model", target=X86_64,
                                  reloc_model=model)
-        self.assertError(ErrorCode.UNSUPPORTED, "static relocation model",
-                         target={"triple": "powerpc64-ibm-aix"}, reloc_model=RelocModel.STATIC)
+
+    def test_fatal_reloc_models(self):
+        # AIX supports only PIC, which LLVM reports as a fatal usage error.
+        self.assertKnownCrash(
+            lambda coop: coop.compile([ARITH], target={"triple": "powerpc64-ibm-aix"},
+                                      reloc_model=RelocModel.STATIC),
+            "invalid relocation model, AIX only supports PIC")
 
     def test_ropi_rwpi_outside_elf(self):
         # ARM's TargetMachine asserts that ROPI and RWPI are only for ELF; without assertions, it

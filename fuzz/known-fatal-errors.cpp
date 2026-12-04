@@ -127,4 +127,45 @@ Error avoidFatalABI(const ResolvedTarget &RT, StringRef ABIName) {
   return Error::success();
 }
 
+Error avoidFatalModels(const ResolvedTarget &RT, std::optional<Reloc::Model> RM,
+                       std::optional<CodeModel::Model> CM) {
+  const Triple &TT = RT.TheTriple;
+  // PPCTargetMachine.cpp: "invalid relocation model, AIX only supports PIC".
+  if (RM && TT.isOSAIX() && *RM != Reloc::PIC_)
+    return knownFatalError(formatv("a relocation model other than PIC on AIX ('{0}')", TT.str()));
+  // MSP430 fails to select loads from position-independent jump tables ("Cannot select").
+  if (RM == Reloc::PIC_ && TT.getArch() == Triple::msp430)
+    return knownFatalError("the PIC relocation model on MSP430");
+  if (!CM)
+    return Error::success();
+  auto Fatal = [&] {
+    static constexpr StringRef Names[] = {"tiny", "small", "kernel", "medium", "large"};
+    return knownFatalError(formatv("the {0} code model on '{1}'", Names[*CM], TT.str()));
+  };
+  bool Tiny = *CM == CodeModel::Tiny, Kernel = *CM == CodeModel::Kernel,
+       Medium = *CM == CodeModel::Medium, Large = *CM == CodeModel::Large;
+  // Each target's TargetMachine.cpp, mostly with getEffectiveCodeModel in
+  // CodeGenTargetMachineImpl.h ("Target does not support the tiny CodeModel"), except:
+  if (TT.isAArch64())
+    // "tiny code model is only supported on ELF", "Only small, tiny and large code models are
+    // allowed on AArch64"; and, with TLS other than local-exec in the large model, "ELF TLS only
+    // supported in small memory model or in local exec TLS model" (which no stand-in has).
+    return (Tiny && !TT.isOSBinFormatELF()) || Kernel || Medium ? Fatal() : Error::success();
+  if (TT.isX86())
+    // "target does not support the tiny CodeModel"; and x32 fails to select calls in the large
+    // model ("Cannot select: ... X86ISD::CALL").
+    return Tiny || (Large && TT.isX32()) ? Fatal() : Error::success();
+  if (TT.isPPC())
+    // And PPCISelDAGToDAG.cpp, for TOC accesses: "Medium code model is not supported on AIX."
+    return Tiny || Kernel || (Medium && TT.isOSAIX()) ? Fatal() : Error::success();
+  if (TT.isLoongArch())
+    // "Only small, medium and large code models are allowed on LoongArch", "Large code model
+    // requires LA64".
+    return Tiny || Kernel || (Large && !TT.isArch64Bit()) ? Fatal() : Error::success();
+  if (TT.getArch() == Triple::xcore)
+    // "Target only supports CodeModel Small or Large".
+    return Large || *CM == CodeModel::Small ? Error::success() : Fatal();
+  return Tiny || Kernel ? Fatal() : Error::success();
+}
+
 } // namespace coop::fuzzing

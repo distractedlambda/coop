@@ -55,7 +55,9 @@ check:
   asm(address, ~triple: "wasm32-unknown-unknown").contains(".bss.h") ~is #true
 
 check:
-  error_code(fun (): p.compile(arith, ~triple: x86_64, ~code_model: #'tiny))
+  error_code(
+    fun ():
+      p.compile(arith, ~triple: "i386-unknown-linux-gnu", ~code_model: #'large))
   ~is #'unsupported
 
 check:

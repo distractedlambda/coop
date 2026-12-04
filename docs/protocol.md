@@ -101,7 +101,7 @@ too. A diagnostic of severity `error` normally comes with an error response.
 | 9 | `target_mismatch` | a module's triple or data layout conflicts with the target |
 | 10 | `invalid_pipeline` | an optimization pipeline doesn't parse |
 | 11 | `codegen_failure` | code generation reported an error (e.g., invalid inline assembly) |
-| 12 | `unsupported` | the target can't do what was asked (e.g., NVPTX can't emit object files, x86-64 has no tiny code model) |
+| 12 | `unsupported` | the target can't do what was asked (e.g., NVPTX can't emit object files, 32-bit x86 has no large code model) |
 | 13 | `optimization_failure` | an optimization pass reported an error |
 | 255 | `internal_error` | a bug in `coop` |
 
@@ -227,18 +227,15 @@ they set up from the resolved target spec, the linked module, and (for `Compile`
   are used (e.g., on AArch64).
 
 A relocation model, code model, or ABI that the target doesn't support is `unsupported`, whether
-it came from the request or from the module, instead of the fatal error that LLVM reports for one,
-the assertion that fails, or (without assertions) whatever LLVM quietly compiles instead. In
-LLVM 23:
+it came from the request or from the module, where LLVM would otherwise fail an assertion, crash,
+or (without assertions) quietly compile for something else. Most of the relocation and code
+models that a target lacks are [fatal errors](#fatal-errors-that-coop-leaves-to-llvm) instead,
+which `coop` leaves to LLVM. In LLVM 23:
 
-- the ROPI and RWPI relocation models (and both together) exist only for ARM and Thumb ELF, and
-  AIX supports only PIC;
-- no target supports the tiny or kernel code models except as follows: AArch64 supports tiny (on
-  ELF only), small, and large; 32-bit x86 supports small, kernel, and medium; x86-64 supports
-  every model but tiny; LoongArch supports small, medium, and large (on 64-bit only); M68k
-  supports every model but kernel; XCore supports small and large; and PowerPC supports small,
-  medium, and large in 64-bit ELF code, only small in 32-bit ELF code, and small and large on
-  AIX;
+- the ROPI and RWPI relocation models (and both together) exist only for ARM and Thumb ELF
+  (other targets ignore them, or crash);
+- 32-bit x86 has no large code model, and 32-bit PowerPC ELF (but not AIX) has no medium or
+  large one (code generation fails assertions for them, which a release build of LLVM skips);
 - ARM's and Thumb's ABIs are those whose names start with `aapcs` or `apcs`; MIPS's start with
   `o32`, `n32`, or `n64` (and any name goes for an N32 triple, e.g.
   `mips64-unknown-linux-gnuabin32`); PowerPC's start with `elfv1` or `elfv2`; and RISC-V's are
@@ -256,7 +253,7 @@ undefined behavior (which `coop-hardened`'s assertions and checks turn into a cr
 message, but `coop`'s don't). A request that LLVM reliably reports as a fatal error, it leaves to
 LLVM, so the request crashes `coop` (see [exit statuses](#exit-statuses)) with LLVM's message on
 stderr; a client sees that as a crash rather than as an error response. These are the known
-ones in LLVM 23 (with their messages), which fuzzing `coop` found:
+ones in LLVM 23 (with their messages), which fuzzing `coop` and sweeps of targets found:
 
 - the optimization levels `Os` and `Oz` as a pass parameter anywhere in a pipeline (e.g.,
   `default<Oz>` or `loop-unroll<Os>`), which LLVM 23 no longer has: size optimization comes from
@@ -283,12 +280,28 @@ ones in LLVM 23 (with their messages), which fuzzing `coop` found:
   big-endian ARM or Thumb for Windows (`unsupported library call operation`, or a failed
   assertion first in `coop-hardened`);
 - in `Compile`, little-endian PowerPC for AIX (`cannot create AIX PPC Assembly Printer for a
-  little-endian target`).
+  little-endian target`);
+- in `Optimize` and `Compile`, a relocation model other than PIC for AIX (`invalid relocation
+  model, AIX only supports PIC`);
+- in `Optimize` and `Compile`, a code model that the target lacks: tiny and kernel for every
+  target, except that AArch64 has tiny (for ELF only) and x86 has kernel; medium for AArch64 and
+  XCore; and large for 32-bit LoongArch (with the targets' own messages, e.g. `Target does not
+  support the tiny CodeModel`, `Only small, tiny and large code models are allowed on AArch64`,
+  `tiny code model is only supported on ELF`, `Large code model requires LA64`, and `Target
+  only supports CodeModel Small or Large`);
+- in `Compile`, models that a target lacks only for some code, which it reports as fatal errors
+  when it compiles such code (and compiles other code correctly): the medium code model for AIX,
+  for accesses through the TOC (`Medium code model is not supported on AIX.`); AArch64's large
+  code model, for thread-local variables other than local-exec ones (`ELF TLS only supported in
+  small memory model or in local exec TLS model`); x32's large code model, for calls among
+  others; and the PIC relocation model, for jump tables on MSP430 and for thread-local variables
+  on z/OS (these last three with messages such as `Cannot select: ...`, some after a failed
+  assertion in `coop-hardened`).
 
 The check of object formats in [target specs](#target-specs) also rejects some combinations that
 LLVM would report as fatal errors (e.g., COFF for an operating system other than Windows), since
 the rule that keeps out the many that it crashes on or compiles quietly would otherwise be much
-more complicated; and the checks of relocation and code models above predate this policy.
+more complicated.
 
 ## Request kinds
 
