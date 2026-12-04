@@ -7,6 +7,14 @@ from coop_client import (
     encode_target_spec)
 from harness import CoopTestCase
 
+# A module to compile for RISC-V target specs.
+RISCV_MODULE = """
+define i32 @arith(i32 %x, i32 %y) {
+  %a = mul i32 %x, %y
+  ret i32 %a
+}
+"""
+
 # Targets that every build should have (all of them are in LLVM's "all").
 EXPECTED_TARGETS = {
     "aarch64", "amdgpu", "arm", "avr", "bpfel", "hexagon", "loongarch64", "mips64", "msp430",
@@ -234,23 +242,27 @@ class DescribeTargetTest(CoopTestCase):
 
     def test_amdgpu_subarchs(self):
         # LLVM parses any architecture starting with "amdgpu" as AMDGPU, and its TargetMachine
-        # reports a fatal error for a subarchitecture it doesn't know, or a CPU of another one.
+        # reports a fatal usage error for a subarchitecture it doesn't know, or a CPU of another
+        # one, which coop leaves to LLVM.
         self.assertEqual(self.coop.describe_target("amdgpu9-amd-amdhsa", cpu="gfx900")["cpu"],
                          "gfx900")
         self.coop.describe_target("amdgcn-amd-amdhsa", cpu="gfx1100")
         self.coop.describe_target("amdgpu-amd-amdhsa")
-        self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'amdgpu12.7' isn't an AMDGPU",
-                         triple="amdgpu12.7-amd-amdhsa")
-        self.assertError(ErrorCode.INVALID_TARGET_SPEC, "'gfx1100' isn't of subarchitecture",
-                         triple="amdgpu9-amd-amdhsa", cpu="gfx1100")
+        self.assertKnownCrash(lambda coop: coop.describe_target("amdgpu12.7-amd-amdhsa"),
+                              "unknown subarch amdgpu12.7")
+        self.assertKnownCrash(
+            lambda coop: coop.describe_target("amdgpu9-amd-amdhsa", cpu="gfx1100"),
+            "invalid cpu 'gfx1100' for subarch amdgpu9")
 
     def test_unsupported_triples(self):
-        # LLVM accepts these, then asserts or reports a fatal error.
+        # LLVM accepts these, then asserts, crashes, quietly compiles something else, or (for
+        # some of the ones coop rejects anyway, like the first and the fifth) reports a fatal
+        # error.
         for triple in ("armv7-unknown-linux-gnueabi-coff", "spirv64v1.3-unknown-elf",
                        "x86_64-unknown-linux-gnu-macho", "aarch64_be-unknown-linux-gnu-macho",
                        "riscv64-unknown-linux-gnu-xcoff", "thumbv7-pc-windows-msvc-elf",
-                       "armeb-pc-windows-msvc", "thumbeb-apple-ios", "powerpc-apple-macosx",
-                       "powerpc64le-ibm-aix", "armv7-pc-windows-msvc", "arm-w64-windows-gnu"):
+                       "thumbeb-apple-ios", "armeb-apple-macosx", "powerpc-apple-macosx",
+                       "powerpc64le-apple-macosx"):
             with self.subTest(triple=triple):
                 self.assertError(ErrorCode.UNSUPPORTED, "can't target", triple=triple)
         # The default object format, named or not, and a few others that work.
@@ -262,33 +274,40 @@ class DescribeTargetTest(CoopTestCase):
                             ("thumbv7em-apple-unknown-macho", ObjectFormat.MACHO),
                             ("arm64-unknown-unknown-macho", ObjectFormat.MACHO),
                             ("powerpc64-ibm-aix", ObjectFormat.XCOFF),
-                            ("thumbv7-pc-windows-msvc", ObjectFormat.COFF)):
+                            ("thumbv7-pc-windows-msvc", ObjectFormat.COFF),
+                            # Only code generation fails for this (see test_compile.py).
+                            ("armv7-pc-windows-msvc", ObjectFormat.COFF)):
             with self.subTest(triple=triple):
                 self.assertEqual(self.coop.describe_target(triple)["object_format"], fmt)
 
     def test_riscv_isas(self):
-        # RISC-V's code generator reports a fatal error for a CPU and features that don't make a
-        # valid ISA for the triple.
+        # RISC-V's subtarget reports a fatal usage error for a CPU and features that don't make a
+        # valid ISA for the triple, which coop leaves to LLVM. DescribeTarget makes no subtarget,
+        # so it answers.
         rv32, rv64 = "riscv32-unknown-elf", "riscv64-unknown-linux-gnu"
-        for triple, cpu, features, pattern in (
-                (rv64, "sifive-e31", "", "is RV64, but the CPU and features don't make RV64"),
-                (rv64, "", "-64bit", "is RV64, but"),
-                (rv32, "sifive-u74", "", "is RV32, but"),
-                (rv64, "rocket", "", "is RV64, but"),
-                (rv32, "rocket", "", "is RV32, but"),
-                (rv32, "", "+64bit", "both RV32 and RV64"),
-                (rv64, "", "+zcf", "valid RISC-V ISA: 'zcf'"),
-                (rv64, "", "+m,+xqci,+d", "valid RISC-V ISA: 'xqci'")):
+        for triple, cpu, features, message in (
+                (rv64, "sifive-e31", "", "RV64 target requires an RV64 CPU"),
+                (rv64, "", "-64bit", "RV64 target requires an RV64 CPU"),
+                (rv32, "sifive-u74", "", "RV32 target requires an RV32 CPU"),
+                (rv64, "rocket", "", "RV64 target requires an RV64 CPU"),
+                (rv32, "rocket", "", "RV32 target requires an RV32 CPU"),
+                (rv32, "", "+64bit", "RV32 and RV64 can't be combined"),
+                (rv64, "", "+zcf", "'zcf' is only supported for 'rv32'"),
+                (rv64, "", "+m,+xqci,+d", "'xqci' is only supported for 'rv32'")):
             with self.subTest(triple=triple, cpu=cpu, features=features):
-                self.assertError(ErrorCode.INVALID_TARGET_SPEC, pattern, triple=triple, cpu=cpu,
-                                 features=features)
+                self.coop.describe_target(triple, cpu=cpu, features=features)
+                spec = {"triple": triple, "cpu": cpu, "features": features}
+                self.assertKnownCrash(
+                    lambda coop: coop.compile([RISCV_MODULE], target=spec), message)
         for triple, cpu, features in ((rv32, "sifive-e31", "+xqci"), (rv64, "sifive-u74", ""),
                                       (rv64, "generic-rv64", "+zcb"), (rv32, "", "+zcf")):
-            self.coop.describe_target(triple, cpu=cpu, features=features)
+            self.coop.compile([RISCV_MODULE],
+                              target={"triple": triple, "cpu": cpu, "features": features})
 
     def test_arm_architectures(self):
         # LLVM parses any architecture starting with "arm" or "thumb" as ARM or Thumb, and its
-        # code generator crashes on some of the ones it doesn't know.
+        # code generator quietly compiles the ones it doesn't know for a subtarget without a CPU
+        # or any features.
         for triple in ("arm-unknown-linux-gnueabi", "armeb-unknown-linux-gnueabi",
                        "thumbeb-none-eabi", "xscale-unknown-linux", "armv7s-apple-ios",
                        "thumbv8.1m.main-none-eabi"):

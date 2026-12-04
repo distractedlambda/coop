@@ -321,12 +321,15 @@ because @tt{coop} keeps no state between requests).
   diagnostics that LLVM reported along the way (warnings,
   and optimization remarks if @rhombus(args) enables them).
   A @rhombus(pipeline) that doesn't parse is
-  @rhombus(#'invalid_pipeline), and so is one with the
-  optimization level @tt{Os} or @tt{Oz} as a pass parameter
-  (e.g., @rhombus("default<Oz>")), which LLVM 23 no longer
-  has (size optimization comes from the @tt{optsize} and
-  @tt{minsize} function attributes instead); other errors
-  are described in @rhombus(coop.ErrorCode, ~annot).
+  @rhombus(#'invalid_pipeline); other errors are described
+  in @rhombus(coop.ErrorCode, ~annot). The optimization
+  levels @tt{Os} and @tt{Oz}, which LLVM 23 no longer has
+  (size optimization comes from the @tt{optsize} and
+  @tt{minsize} function attributes instead), are an
+  exception: LLVM reports either one as a pass parameter
+  (e.g., in @rhombus("default<Oz>")) as a fatal error,
+  which crashes @tt{coop}, and so throws
+  @rhombus(coop.Crash, ~class).
 }
 
 @doc(
@@ -418,7 +421,13 @@ because @tt{coop} keeps no state between requests).
   crash @tt{coop}, and so throw
   @rhombus(coop.Crash, ~class); most notably, IR that the
   target's instruction selection can't handle (@tt{LLVM
-  ERROR: Cannot select: ...}).
+  ERROR: Cannot select: ...}). So do some target specs and
+  ABIs that LLVM reliably reports as fatal errors, which
+  @tt{coop} leaves to LLVM (rather than checking for them
+  itself, as it does for those that LLVM would get wrong
+  quietly); e.g., a RISC-V CPU and features that don't make
+  a valid ISA for the triple. @tt{docs/protocol.md} lists
+  the ones that are known (as of LLVM 23).
 }
 
 @//=============================================================================

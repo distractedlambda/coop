@@ -1,5 +1,6 @@
 #include "target.h"
 
+#include "fuzzing.h"
 #include "protocol.h"
 
 #include "llvm/ADT/StringMap.h"
@@ -10,10 +11,8 @@
 #include "llvm/Support/FormatVariadic.h"
 #include "llvm/Target/TargetMachine.h"
 #include "llvm/Target/TargetOptions.h"
-#include "llvm/TargetParser/AMDGPUTargetParser.h"
 #include "llvm/TargetParser/ARMTargetParser.h"
 #include "llvm/TargetParser/Host.h"
-#include "llvm/TargetParser/RISCVISAInfo.h"
 
 #include <algorithm>
 #include <vector>
@@ -58,92 +57,36 @@ Error appendFeatures(const MCSubtargetInfo &STI, const Target &T, StringRef Feat
   return Error::success();
 }
 
-// LLVM matches some architectures by their prefixes (e.g., "armv1x86_64" is ARM, and
-// "amdgpu12.7" is AMDGPU), and their code generators crash on some of the names they don't know:
-// AMDGPU's TargetMachine reports a fatal error for an unknown subarchitecture, or for a CPU of
-// another subarchitecture than the triple's (AMDGPUTargetMachine.cpp), and ARM's code generator
-// isn't ready for some unknown ARM architectures either.
-Error checkArchName(const ResolvedTarget &RT) {
-  const Triple &TT = RT.TheTriple;
-  if (TT.isARM() || TT.isThumb()) {
-    StringRef Name = TT.getArchName();
-    // The plain names are valid, but the ARM target parser doesn't know them.
-    if (!is_contained({"arm", "armeb", "thumb", "thumbeb"}, Name) &&
-        ARM::parseArch(Name) == ARM::ArchKind::INVALID)
-      return requestError(ErrorCode::InvalidTargetSpec,
-                          formatv("'{0}' isn't an ARM architecture", Name));
+// LLVM's triple parser takes any architecture name that starts with "arm" or "thumb" as ARM or
+// Thumb (e.g., "armv1x86_64" or "armq"), and its code generator then quietly compiles for a
+// subtarget without a CPU or any features; ARM's target parser is what knows the names.
+Error checkARMArchName(const Triple &TT) {
+  if (!TT.isARM() && !TT.isThumb())
     return Error::success();
-  }
-  if (!TT.isAMDGCN())
-    return Error::success();
-  if (TT.getSubArch() == Triple::NoSubArch) {
-    if (TT.getArchName().size() != 6)
-      return requestError(ErrorCode::InvalidTargetSpec,
-                          formatv("'{0}' isn't an AMDGPU subarchitecture", TT.getArchName()));
-    return Error::success();
-  }
-  AMDGPU::GPUKind Kind = AMDGPU::parseArchAMDGCN(RT.CPU);
-  Triple::SubArchType CPUSubArch = AMDGPU::getSubArch(Kind);
-  if (Kind != AMDGPU::GK_NONE && CPUSubArch != TT.getSubArch() &&
-      TT.getSubArch() != AMDGPU::getMajorSubArch(CPUSubArch))
+  StringRef Name = TT.getArchName();
+  // The plain names are valid, but the ARM target parser doesn't know them.
+  if (!is_contained({"arm", "armeb", "thumb", "thumbeb"}, Name) &&
+      ARM::parseArch(Name) == ARM::ArchKind::INVALID)
     return requestError(ErrorCode::InvalidTargetSpec,
-                        formatv("CPU '{0}' isn't of subarchitecture '{1}'", RT.CPU,
-                                TT.getArchName()));
-  return Error::success();
-}
-
-// RISC-V's code generator reports fatal errors for a CPU and features that don't make a valid ISA
-// for the triple (RISCVBaseInfo.cpp): an XLEN other than the triple's ("RV64 target requires an
-// RV64 CPU"), and extensions that RISCVISAInfo rejects together or for that XLEN (e.g., "'zcf' is
-// only supported for 'rv32'"). This makes the same checks the same way, on the subtarget that the
-// spec describes.
-Error checkRISCVISA(const ResolvedTarget &RT) {
-  const Triple &TT = RT.TheTriple;
-  if (!TT.isRISCV())
-    return Error::success();
-  std::unique_ptr<MCSubtargetInfo> STI(
-    RT.TheTarget->createMCSubtargetInfo(TT, RT.CPU, RT.Features));
-  if (!STI)
-    return Error::success();
-  bool RV32 = STI->checkFeatures("+32bit"), RV64 = STI->checkFeatures("+64bit");
-  if (RV32 && RV64)
-    return requestError(ErrorCode::InvalidTargetSpec,
-                        "the CPU and features make both RV32 and RV64");
-  // Some CPUs (e.g., "rocket", only for tuning) make neither.
-  if (!(TT.isArch64Bit() ? RV64 : RV32))
-    return requestError(ErrorCode::InvalidTargetSpec,
-                        formatv("'{0}' is {1}, but the CPU and features don't make {1}", TT.str(),
-                                TT.isArch64Bit() ? "RV64" : "RV32"));
-  std::vector<std::string> Extensions;
-  const FeatureBitset &Bits = STI->getFeatureBits();
-  for (const SubtargetFeatureKV &F : STI->getAllProcessorFeatures())
-    if (Bits[F.Value] && RISCVISAInfo::isSupportedExtensionFeature(F.key()))
-      Extensions.push_back(std::string("+") + F.key());
-  auto ISA = RISCVISAInfo::parseFeatures(RV64 ? 64 : 32, Extensions);
-  if (!ISA)
-    return requestError(ErrorCode::InvalidTargetSpec,
-                        formatv("the CPU and features don't make a valid RISC-V ISA: {0}",
-                                toString(ISA.takeError())));
+                        formatv("'{0}' isn't an ARM architecture", Name));
   return Error::success();
 }
 
 // Whether LLVM can target a triple's combination of architecture, operating system, and object
-// format, as far as needed to keep it from asserting or reporting a fatal error for one it can't.
-// A triple can name an object format of its own (e.g., "x86_64-pc-windows-elf"), which LLVM
-// accepts for any target, but most targets assume their operating system's (found by a sweep of
-// every architecture with nine operating systems and every object format, which crashed for
-// 2,227 of 2,968 triples whose object format wasn't the default one); so only the default one
-// and those that worked and that are in use are supported.
+// format, as far as needed to keep it from asserting, crashing, or quietly producing something
+// else for one it can't. A triple can name an object format of its own (e.g.,
+// "x86_64-pc-windows-elf"), which LLVM accepts for any target, but most targets assume their
+// operating system's. So only the default format is supported, and those others that worked and
+// that are in use. Of the 2,955 triples this rejected in a sweep of 48 architecture names, 11
+// operating systems, and 9 object formats, a release build without the check crashed (SIGSEGV or
+// SIGBUS) for 1,687, and compiled 388 without an error for an object file, assembly, or both; the
+// other 880 are fatal errors or error responses, which the rule rejects too rather than growing
+// complicated enough to tell them apart.
 bool supportsTriple(const Triple &TT) {
+  // LLVM compiles big-endian ARM for Darwin quietly (the test build asserts that it can't), and
+  // crashes compiling PowerPC for Darwin, which it no longer supports.
   bool BigEndianARM = TT.getArch() == Triple::armeb || TT.getArch() == Triple::thumbeb;
-  if (BigEndianARM && (TT.isOSWindows() || TT.isOSDarwin()))
-    return false;
-  // Windows on ARM is Thumb only: LLVM disables ARM mode there, and then fails to lower ARM-mode
-  // prologues ("No SEH Opcode for instruction STMDB_UPD").
-  if ((TT.getArch() == Triple::arm || TT.getArch() == Triple::armeb) && TT.isOSWindows())
-    return false;
-  // PowerPC no longer supports Darwin, and AIX is big-endian.
-  if (TT.isPPC() && (TT.isOSDarwin() || (TT.isOSAIX() && TT.isLittleEndian())))
+  if ((BigEndianARM || TT.isPPC()) && TT.isOSDarwin())
     return false;
 
   // The format is the default one unless the environment names another.
@@ -228,10 +171,12 @@ Expected<ResolvedTarget> resolveTarget(const TargetSpec &Spec, StringRef Default
   if (Error E = appendFeatures(*STI, T, Spec.Features, Features))
     return std::move(E);
   RT.Features = join(Features, ",");
-  if (Error E = checkArchName(RT))
+  if (Error E = checkARMArchName(RT.TheTriple))
     return std::move(E);
-  if (Error E = checkRISCVISA(RT))
+#ifdef COOP_FUZZING
+  if (Error E = fuzzing::avoidFatalTargetSpec(RT))
     return std::move(E);
+#endif
   return RT;
 }
 
@@ -274,7 +219,8 @@ StringRef codeModelName(CodeModel::Model CM) {
 // Whether a target supports a relocation model, as far as needed to keep LLVM from reporting a
 // fatal error (or asserting) for one it doesn't. Most targets treat the models they don't know as
 // one they do. ROPI and RWPI exist only on ARM (clang refuses them elsewhere, too), and only for
-// ELF (ARMTargetMachine.cpp asserts as much).
+// ELF: ARMTargetMachine.cpp asserts as much, and without assertions LLVM quietly compiles them for
+// Mach-O and COFF.
 bool supportsRelocModel(const Triple &TT, Reloc::Model RM) {
   if (RM == Reloc::ROPI || RM == Reloc::RWPI || RM == Reloc::ROPI_RWPI)
     return (TT.isARM() || TT.isThumb()) && TT.isOSBinFormatELF();
@@ -327,25 +273,25 @@ bool supportsCodeModel(const Triple &TT, CodeModel::Model CM) {
 
 // Whether a target has an ABI, as far as needed to keep LLVM from asserting for one it doesn't
 // (each target's TargetMachine.cpp and TargetParser/TargetDataLayout.cpp, which accept prefixes
-// for some). The other targets ignore the ABI name, or warn on stderr about one they don't know.
+// for some), which without assertions quietly compiles for some default ABI. The other targets
+// ignore the ABI name, or warn on stderr about one they don't know.
 bool supportsABI(const Triple &TT, StringRef Name) {
   if (Name.empty())
     return true;
   if (TT.isARM() || TT.isThumb())
     return Name.starts_with("aapcs") || Name.starts_with("apcs");
-  if (TT.isMIPS()) {
-    // The 64-bit ABIs on a 32-bit triple are a fatal error.
-    if (TT.isABIN32() || Name.starts_with("o32"))
-      return true;
-    return (Name.starts_with("n32") || Name.starts_with("n64")) && TT.isMIPS64();
-  }
+  if (TT.isMIPS())
+    return TT.isABIN32() || Name.starts_with("o32") || Name.starts_with("n32") ||
+           Name.starts_with("n64");
   if (TT.isPPC())
     return Name.starts_with("elfv1") || Name.starts_with("elfv2");
   if (TT.isRISCV())
-    // RISCVABI::getTargetABI in RISCVBaseInfo.cpp knows these, and also CHERI's ABIs, for which
-    // code generation reports a fatal error. The ones for the other register width are ignored
-    // with a warning.
-    return is_contained({"ilp32", "ilp32f", "ilp32d", "ilp32e", "lp64", "lp64f", "lp64d", "lp64e"},
+    // The names that RISCVABI::getTargetABI in RISCVBaseInfo.cpp knows, CHERI's included (for
+    // which code generation reports a fatal error). The ones for the other register width are
+    // ignored with a warning.
+    return is_contained({"ilp32", "ilp32f", "ilp32d", "ilp32e", "il32pc64", "il32pc64f",
+                         "il32pc64d", "il32pc64e", "lp64", "lp64f", "lp64d", "lp64e", "l64pc128",
+                         "l64pc128f", "l64pc128d", "cheriot"},
                         Name);
   return true;
 }
@@ -404,19 +350,15 @@ createTargetMachineForModule(const ResolvedTarget &RT, Module &M, const MachineO
                         formatv("'{0}' has no ABI '{1}' (the module's \"target-abi\" flag)",
                                 TT.str(), TO.MCOptions.ABIName));
 
+#ifdef COOP_FUZZING
+  if (Error E = fuzzing::avoidFatalABI(RT, TO.MCOptions.ABIName))
+    return std::move(E);
+#endif
+
   Expected<std::unique_ptr<TargetMachine>> TM =
     createTargetMachine(RT, TO, RM, CM, Options.OptLevel);
   if (!TM)
     return TM.takeError();
-  // RISCVBaseInfo.cpp reports a fatal error for the ILP32E ABI with the D extension; and RV32E's
-  // only ABI is ILP32E (it ignores others, with a warning).
-  if (TT.isRISCV32()) {
-    const MCSubtargetInfo &STI = (*TM)->getMCSubtargetInfo();
-    if (STI.checkFeatures("+d") && (TO.MCOptions.ABIName == "ilp32e" || STI.checkFeatures("+e")))
-      return requestError(ErrorCode::Unsupported,
-                          "the ILP32E ABI (the only one for RV32E) can't be used with the D "
-                          "extension");
-  }
   if (std::optional<uint64_t> Threshold = M.getLargeDataThreshold())
     (*TM)->setLargeDataThreshold(*Threshold);
   return TM;

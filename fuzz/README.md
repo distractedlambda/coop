@@ -16,7 +16,12 @@ So `coop-fuzz` is built with `COOP_FUZZING`, under which (`src/fuzzing.h`):
 - a module must be a single byte, which selects one of the textual-IR modules in
   [`stand-ins.cpp`](stand-ins.cpp) (anything else is `invalid_module`);
 - a pipeline must be one of the few in the same file (valid ones and invalid ones), or it is
-  `invalid_pipeline`.
+  `invalid_pipeline`;
+- target specs and ABIs that LLVM is known to report fatal errors for are `unsupported`
+  ([`known-fatal-errors.cpp`](known-fatal-errors.cpp)). `coop` itself leaves those to LLVM (it
+  checks only for what a release build of LLVM would get wrong quietly, or with undefined
+  behavior), but a fuzzer that kept finding them would find nothing else. A new finding that is
+  a reliable fatal error goes there, rather than into `coop`.
 
 Everything else is real: target specs are resolved, `TargetMachine`s are made, and modules are
 linked, optimized, and compiled for whatever target the request names.

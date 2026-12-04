@@ -21,6 +21,17 @@ define i32 @arith(i32 %x, i32 %y) {
 }
 """
 
+# A function with a prologue (it saves the link register to make a call).
+PROLOGUE = """
+declare i32 @ext(i32)
+
+define i32 @caller(i32 %x) {
+  %y = call i32 @ext(i32 %x)
+  %z = add i32 %y, 1
+  ret i32 %z
+}
+"""
+
 ADDRESS = """
 @h = dso_local global i32 0
 
@@ -424,7 +435,8 @@ class ErrorTest(CoopTestCase):
                          target={"triple": "powerpc64-ibm-aix"}, reloc_model=RelocModel.STATIC)
 
     def test_ropi_rwpi_outside_elf(self):
-        # ARM's TargetMachine asserts that ROPI and RWPI are only for ELF.
+        # ARM's TargetMachine asserts that ROPI and RWPI are only for ELF; without assertions, it
+        # quietly compiles them for Mach-O and COFF.
         for triple in ("armv7-apple-ios", "thumbv7-pc-windows-msvc"):
             for model in (RelocModel.ROPI, RelocModel.RWPI, RelocModel.ROPI_RWPI):
                 with self.subTest(triple=triple, model=model.name):
@@ -432,14 +444,13 @@ class ErrorTest(CoopTestCase):
                                      target={"triple": triple}, reloc_model=model)
 
     def test_unsupported_target_abis(self):
-        # These targets assert (or report a fatal error) for an ABI name they don't know.
+        # These targets assert for an ABI name they don't know, and without assertions quietly
+        # compile for another ABI.
         cases = [
             ("armv7-unknown-linux-gnueabihf", "bogus"),
-            ("mips-unknown-linux-gnu", "n64"),
             ("mips64el-unknown-linux-gnuabi64", "bogus"),
             ("powerpc64le-unknown-linux-gnu", "lp64d"),
             ("riscv64-unknown-linux-gnu", "bogus"),
-            ("riscv64-unknown-linux-gnu", "l64pc128d"),
         ]
         for triple, abi in cases:
             with self.subTest(triple=triple, abi=abi):
@@ -454,6 +465,17 @@ class ErrorTest(CoopTestCase):
                 ir = with_flags(ARITH, f'i32 1, !"target-abi", !"{abi}"')
                 self.coop.compile([ir], target={"triple": triple})
 
+    def test_fatal_target_abis(self):
+        # LLVM reports fatal usage errors for these ABIs, which coop leaves to LLVM.
+        for triple, abi, message in (
+                ("mips-unknown-linux-gnu", "n64", "64-bit code requested on a subtarget"),
+                ("riscv64-unknown-linux-gnu", "l64pc128d", "Don't know how to lower this ABI"),
+                ("riscv32-unknown-elf", "il32pc64", "Don't know how to lower this ABI")):
+            with self.subTest(triple=triple, abi=abi):
+                ir = with_flags(ARITH, f'i32 1, !"target-abi", !"{abi}"')
+                self.assertKnownCrash(
+                    lambda coop: coop.compile([ir], target={"triple": triple}), message)
+
     def test_target_abi_of_another_target(self):
         # The module's triple is checked before its flags reach the target: PowerPC would assert
         # for RISC-V's ABI.
@@ -463,15 +485,36 @@ class ErrorTest(CoopTestCase):
                          target={"triple": "powerpc64le-unknown-linux-gnu"})
 
     def test_ilp32e_with_d(self):
-        # RISC-V reports a fatal error for the ILP32E ABI, which is RV32E's only one, with D.
+        # RISC-V reports a fatal usage error for the ILP32E ABI, which is RV32E's only one, with
+        # D, which coop leaves to LLVM.
         rv32 = "riscv32-unknown-elf"
         ilp32e = with_flags(ARITH, 'i32 1, !"target-abi", !"ilp32e"')
         for ir, features in ((ARITH, "+e,+d"), (ilp32e, "+d")):
             with self.subTest(features=features):
-                self.assertError(ErrorCode.UNSUPPORTED, "ILP32E", modules=[ir],
-                                 target={"triple": rv32, "features": features})
+                self.assertKnownCrash(
+                    lambda coop: coop.compile([ir], target={"triple": rv32, "features": features}),
+                    "ILP32E cannot be used with the D ISA extension")
         self.coop.compile([ilp32e], target={"triple": rv32, "features": "+e"})
         self.coop.compile([ARITH], target={"triple": "riscv64-unknown-elf", "features": "+e,+d"})
+
+    def test_fatal_triples(self):
+        # Windows on ARM is Thumb only: an ARM-mode function without a prologue is a codegen
+        # failure, and one with a prologue a fatal error (or, for big-endian ARM, an assertion
+        # in builds that have them). And LLVM has no little-endian AIX. coop leaves both to LLVM.
+        for triple in ("armv7-pc-windows-msvc", "arm-w64-windows-gnu"):
+            with self.subTest(triple=triple):
+                self.assertError(ErrorCode.CODEGEN_FAILURE, "does not support ARM mode",
+                                 target={"triple": triple})
+                self.assertKnownCrash(
+                    lambda coop: coop.compile([PROLOGUE], target={"triple": triple}),
+                    "No SEH Opcode for instruction", status=None)
+        self.assertKnownCrash(
+            lambda coop: coop.compile([PROLOGUE], target={"triple": "armeb-pc-windows-msvc"}),
+            status=None)
+        self.assertKnownCrash(
+            lambda coop: coop.compile([ARITH], target={"triple": "powerpc64le-ibm-aix"}),
+            "cannot create AIX PPC Assembly Printer for a little-endian target", status=None)
+        self.coop.compile([PROLOGUE], target={"triple": "thumbv7-pc-windows-msvc"})
 
     def test_bad_inline_asm_constraint(self):
         for kind in OutputKind:

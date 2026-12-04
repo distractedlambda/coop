@@ -126,6 +126,14 @@ rhombus/coop-hardened/              depends on the hardened executables' package
 - The verifier runs on each input module before linking (so errors name the module) and on the
   output of the pipeline (cheap relative to optimization; avoids confusing crashes deep inside
   passes).
+- **What coop checks itself** (the user's decision, 2026-12-03): only what a release build of
+  LLVM would get wrong quietly (e.g., ignore, or compile something other than what was asked
+  for) or with undefined behavior (e.g., a segfault, or an assertion that only builds with
+  assertions check). What LLVM reliably reports as a fatal error stays LLVM's responsibility,
+  even though it crashes the process; `docs/protocol.md` lists the known ones ("Fatal errors
+  that coop leaves to LLVM"), and `coop-fuzz` keeps them from LLVM so it can find new things
+  (`fuzz/known-fatal-errors.cpp`). Every finding stays written down either way. Session 5's
+  relocation- and code-model checks predate this policy (open question 11).
 
 ### Source structure
 
@@ -140,7 +148,9 @@ rhombus/coop-hardened/              depends on the hardened executables' package
 - `options.{h,cpp}` (session 9): the `cl::opt`s that LLVM changes while working, recorded from the
   command line and restored before each request.
 - `fuzzing.h` (session 9): what a `COOP_FUZZING` build (only `coop-fuzz`) substitutes for LLVM's
-  IR parsers and arbitrary pipelines; implemented in `fuzz/stand-ins.cpp`.
+  IR parsers and arbitrary pipelines (implemented in `fuzz/stand-ins.cpp`), and the requests
+  that LLVM is known to report fatal errors for, which it keeps from LLVM
+  (`fuzz/known-fatal-errors.cpp`).
 - `modules.{h,cpp}`: decoding `modules`, loading, linking, verification, triple/data-layout
   reconciliation (session 4).
 - `optimize.{h,cpp}`: decoding `optimize_options`, internalizing, and running a pipeline, shared by
@@ -358,7 +368,8 @@ Notes:
   checks that the response is well-formed per the spec and isn't `internal_error`. It swaps
   LLVM's IR parsers for a fixed set of textual-IR stand-in modules (a module must be one byte
   selecting one) and allows only a fixed set of pipelines, so that it stays in coop's code;
-  target specs, models, linking, optimization, and codegen are real. `fuzz/make-corpus.py`
+  target specs, models, linking, optimization, and codegen are real, except that it turns away
+  the target specs and ABIs that LLVM is known to report fatal errors for. `fuzz/make-corpus.py`
   writes ~1,200 seed requests and a dictionary; [`fuzz/README.md`](fuzz/README.md) has the
   commands.
 - The Rhombus library has its own `raco test` suite (`rhombus/coop/coop/tests`, 124 checks) that
@@ -609,6 +620,13 @@ Defaults in bold are what sessions do until the user says otherwise.
    API, plus text pipelines at extension points (as `opt -passes-ep-*` does) or after it.
 10. ~~Should the Rhombus library vendor `coop`?~~ (resolved 2026-11-29: yes, as a package per
     platform, served from the latest release; see [Releases](#releases).)
+11. Should session 5's checks of relocation and code models follow the policy of 2026-12-03 too
+    (see [Per-request processing](#per-request-processing))? Some of them guard only against
+    LLVM's fatal errors (e.g., the tiny code model on x86-64), and others against assertions
+    (e.g., i386 with the large model). **Leave them as they are**; the policy was stated for
+    the fuzzer's findings. Likewise, the object-format rule for triples also rejects ~880
+    combinations that are fatal errors, because telling them apart from the ~2,000 that crash
+    or compile quietly would take a much more complicated rule.
 
 ## Roadmap
 
@@ -1141,7 +1159,8 @@ Each session should end with everything committed, building, and its tests passi
     (`secondsSinceProcessStartUp`) on its first run here, so the README uses `-jobs`/`-workers`.
     Rate: ~11k requests/s per worker, ~600 MB resident each.
   - **Findings, all fixed**, with tests and spec changes, following session 5's policy (coop
-    rejects request-level inputs that LLVM would assert on or report a fatal error for):
+    rejects request-level inputs that LLVM would assert on or report a fatal error for; the
+    next day's log entry narrowed it, and moved the checks for fatal errors into the fuzzer):
     - Round 1 (seconds, 7 crashes): `Os`/`Oz` anywhere in a pipeline (LLVM 23's
       `parseOptLevel` reports a fatal usage error; now `invalid_pipeline` with advice to use `O2`
       and `optsize`/`minsize`); ROPI/RWPI outside ARM/Thumb ELF; a module's `"target-abi"` from
@@ -1202,3 +1221,36 @@ Each session should end with everything committed, building, and its tests passi
   - Tests: 144 Python tests and 124 Rhombus checks pass on `test`, `release`, and `hardened`
     (Python also on `dev`). Nothing here changes `llvm-cache.sh`'s inputs, so CI rebuilds coop
     but not LLVM.
+- **2026-12-03 (checks policy)**: The user decided that coop checks requests only for what a
+  release build of LLVM gets wrong quietly or with undefined behavior, and leaves what LLVM
+  reliably reports as a fatal error to LLVM, while keeping every finding written down (see
+  [Per-request processing](#per-request-processing)). Each of session 9's findings was
+  classified by turning its check off in an experimental build (environment variables, not
+  kept) and sending its requests to fresh `release` and `test` processes:
+
+  | finding | `release` without coop's check | now |
+  |---|---|---|
+  | `Os`/`Oz` in a pipeline | fatal usage error | LLVM's |
+  | AMDGPU subarchitecture unknown, or a CPU of another | fatal usage error | LLVM's |
+  | RISC-V CPU and features not a valid ISA for the triple | fatal usage error in `Optimize` and `Compile`; `DescribeTarget` answers | LLVM's |
+  | ILP32E (or RV32E) with D | fatal usage error | LLVM's |
+  | RISC-V's CHERI ABIs; MIPS `n32`/`n64` on 32-bit MIPS | fatal usage error | LLVM's |
+  | ARM mode, or big-endian ARM, on Windows | `codegen_failure` for leaf functions, fatal error with a prologue (big-endian: an assertion first in `test`) | LLVM's |
+  | little-endian AIX | fatal error in `Compile` | LLVM's |
+  | ROPI/RWPI for Mach-O and COFF | compiles (assertion in `test`) | coop's |
+  | unknown `target-abi` on ARM, MIPS64, PowerPC, RISC-V | compiles for another ABI (assertion in `test`) | coop's |
+  | ARM architecture names unknown to ARM's parser (`armq`) | compiles for no CPU and no features | coop's |
+  | big-endian ARM on Darwin | compiles (assertion in `test`) | coop's |
+  | PowerPC on Darwin | SIGSEGV for objects | coop's |
+  | non-default object formats (2,955 triples of 4,752: 48 architecture names × 11 OSes × 9 formats) | 1,687 SIGSEGV or SIGBUS, 388 compile an object or assembly, 880 fatal errors or error responses | coop's, all of them (open question 11) |
+  | `inliner_threshold` above 1,000,000 | signed overflow | coop's |
+  | `-spirv-ext` changed by a request | later requests change | coop's |
+
+  The checks that moved went to `fuzz/known-fatal-errors.cpp` (with LLVM's messages), which only
+  `coop-fuzz` compiles; `default<Os>` and `default<Oz>` left the fuzzer's pipelines and corpus.
+  `docs/protocol.md` has a new section listing the known fatal errors, and the tests that
+  expected error responses for them now expect crashes with LLVM's messages (a new
+  `assertKnownCrash` in `tests/harness.py`), so a change in LLVM's behavior shows up. The ARM
+  architecture-name check stays for a reason other than its original one: the fuzzer's
+  `armv1x86_64-pc-windows-msvc` is a fatal error, but on other OSes such names compile quietly.
+  Tests: 146 Python tests pass on `test`, `release`, and `hardened`.

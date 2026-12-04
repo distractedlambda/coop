@@ -136,13 +136,12 @@ target_spec = option<string> triple    -- absent: the request kind's default
 1. The triple, if present, is normalized the way LLVM normalizes triples (e.g., `x86_64-linux-gnu`
    becomes `x86_64-unknown-linux-gnu`) and picks the registered target that LLVM's target registry
    matches to it. If there is none, the error is `unknown_target`. A combination of
-   architecture, operating system, and object format that LLVM 23 accepts but crashes on is
-   `unsupported`: an object format named in the triple's environment (e.g.,
-   `x86_64-pc-windows-elf`) must be the triple's default one, except that x86 and AArch64 can
-   also have ELF, and ARM, Thumb, and little-endian AArch64 can also have Mach-O; big-endian ARM
-   and Thumb can't be for Windows or Darwin; Windows needs Thumb rather than ARM (e.g.,
-   `thumbv7-pc-windows-msvc`, as clang spells it, not `armv7-pc-windows-msvc`); and PowerPC can't
-   be for Darwin, nor AIX little-endian.
+   architecture, operating system, and object format that LLVM 23 accepts but then crashes on,
+   or quietly compiles something else for, is `unsupported`: an object format named in the
+   triple's environment (e.g., `x86_64-pc-windows-elf`) must be the triple's default one, except
+   that x86 and AArch64 can also have ELF, and ARM, Thumb, and little-endian AArch64 can also
+   have Mach-O; and neither big-endian ARM and Thumb nor PowerPC can be for Darwin. (Some
+   others are [fatal errors](#fatal-errors-that-coop-leaves-to-llvm).)
 2. A nonempty `cpu` other than `native` must be one of the target's CPU names (as
    `DescribeTarget` lists them) or an alias the target accepts for one (e.g., AArch64 takes
    `apple-m1` for `apple-a14`), or the error is `invalid_target_spec`. An empty `cpu` leaves the
@@ -158,24 +157,19 @@ target_spec = option<string> triple    -- absent: the request kind's default
    anything else is `invalid_target_spec`. Later items override earlier ones, and enabling or
    disabling a feature also enables or disables the features it implies or that imply it, as
    LLVM's subtarget logic decides.
-5. LLVM matches some architectures by their prefixes, and its code generators crash on some of
-   the names it matches this way, so `coop` checks them: an ARM or Thumb architecture that LLVM's
-   ARM target parser doesn't know (e.g., `armq`; plain `arm`, `armeb`, `thumb`, and `thumbeb` are
-   fine) is `invalid_target_spec`, and so are an AMDGPU subarchitecture that LLVM doesn't know
-   (e.g., `amdgpu12.7`, where `amdgpu9` and `amdgcn` are fine) and a CPU of another AMDGPU
-   subarchitecture than the triple's.
-6. For RISC-V, the CPU and features together must make a valid ISA for the triple, as LLVM's
-   RISC-V code generator requires (it reports a fatal error otherwise), or the spec is
-   `invalid_target_spec`: they must make the triple's XLEN (`riscv64` needs the feature `64bit`,
-   so an RV32 CPU such as `sifive-e31`, a CPU only for tuning such as `rocket`, and `-64bit` are
-   errors), and LLVM's RISC-V ISA parser must accept the extensions they enable together (e.g.,
-   `+zcf` is only for RV32).
+5. LLVM matches ARM's and Thumb's architectures by their prefixes, and quietly compiles one whose
+   name it doesn't know for a subtarget without a CPU or any features; so an ARM or Thumb
+   architecture that LLVM's ARM target parser doesn't know (e.g., `armq`; plain `arm`, `armeb`,
+   `thumb`, and `thumbeb` are fine) is `invalid_target_spec`. (AMDGPU's are matched by prefix
+   too, but LLVM reports the ones it doesn't know as [fatal
+   errors](#fatal-errors-that-coop-leaves-to-llvm).)
 
 Beyond that, LLVM's triples are lenient, and so is `coop`: a vendor, operating system, or
 environment that LLVM doesn't recognize counts as unknown rather than as an error. The checks
-above (and those of [target machines](#target-machines)) cover the combinations that crashed
-LLVM when every architecture was tried with nine operating systems and every object format, but
-not necessarily every unusual triple that LLVM accepts.
+above (and those of [target machines](#target-machines)) cover the combinations that a release
+build of LLVM crashed on or quietly compiled when 48 architecture names were tried with 11
+operating systems and every object format, but not necessarily every unusual triple that LLVM
+accepts.
 
 ### Modules
 
@@ -233,8 +227,9 @@ they set up from the resolved target spec, the linked module, and (for `Compile`
   are used (e.g., on AArch64).
 
 A relocation model, code model, or ABI that the target doesn't support is `unsupported`, whether
-it came from the request or from the module, instead of the fatal error that LLVM reports for one
-or the assertion that fails (either of which would crash `coop`). In LLVM 23:
+it came from the request or from the module, instead of the fatal error that LLVM reports for one,
+the assertion that fails, or (without assertions) whatever LLVM quietly compiles instead. In
+LLVM 23:
 
 - the ROPI and RWPI relocation models (and both together) exist only for ARM and Thumb ELF, and
   AIX supports only PIC;
@@ -245,14 +240,55 @@ or the assertion that fails (either of which would crash `coop`). In LLVM 23:
   medium, and large in 64-bit ELF code, only small in 32-bit ELF code, and small and large on
   AIX;
 - ARM's and Thumb's ABIs are those whose names start with `aapcs` or `apcs`; MIPS's start with
-  `o32`, or `n32` or `n64` on 64-bit MIPS (and any name goes for an N32 triple, e.g.
+  `o32`, `n32`, or `n64` (and any name goes for an N32 triple, e.g.
   `mips64-unknown-linux-gnuabin32`); PowerPC's start with `elfv1` or `elfv2`; and RISC-V's are
-  `ilp32`, `ilp32f`, `ilp32d`, `ilp32e`, `lp64`, `lp64f`, `lp64d`, and `lp64e` (LLVM also knows
-  CHERI's, but can't generate code for them). Other targets accept any ABI name (and ignore one
-  they don't know, perhaps with a warning on stderr), and so does RISC-V for one of the other
-  register width;
-- on 32-bit RISC-V, the ILP32E ABI, which is also the only one for RV32E (the `e` feature), can't
-  be combined with the D extension.
+  `ilp32`, `ilp32f`, `ilp32d`, `ilp32e`, `lp64`, `lp64f`, `lp64d`, and `lp64e`, and CHERI's
+  `il32pc64`, `il32pc64f`, `il32pc64d`, `il32pc64e`, `l64pc128`, `l64pc128f`, `l64pc128d`, and
+  `cheriot`. Other targets accept any ABI name (and ignore one they don't know, perhaps with a
+  warning on stderr), and so does RISC-V for one of the other register width. Some of these
+  ABIs are [fatal errors](#fatal-errors-that-coop-leaves-to-llvm) for some targets, though.
+
+### Fatal errors that coop leaves to LLVM
+
+`coop` checks requests for what a release build of LLVM would get wrong without saying so: what
+it would quietly compile into something other than what was asked for, or crash on with
+undefined behavior (which `coop-hardened`'s assertions and checks turn into a crash with a
+message, but `coop`'s don't). A request that LLVM reliably reports as a fatal error, it leaves to
+LLVM, so the request crashes `coop` (see [exit statuses](#exit-statuses)) with LLVM's message on
+stderr; a client sees that as a crash rather than as an error response. These are the known
+ones in LLVM 23 (with their messages), which fuzzing `coop` found:
+
+- the optimization levels `Os` and `Oz` as a pass parameter anywhere in a pipeline (e.g.,
+  `default<Oz>` or `loop-unroll<Os>`), which LLVM 23 no longer has: size optimization comes from
+  the `optsize` and `minsize` function attributes instead (`The optimization level "Oz" is no
+  longer supported. Use O2 in conjunction with the minsize attribute instead.`);
+- an AMDGPU architecture that LLVM matched by its prefix but doesn't know (e.g., `amdgpu12.7`,
+  where `amdgpu9` and `amdgcn` are fine), or a CPU of another AMDGPU subarchitecture than the
+  triple's (e.g., `gfx1100` for `amdgpu9`), in every request kind (`unknown subarch amdgpu12.7`,
+  `invalid cpu 'gfx1100' for subarch amdgpu9`);
+- for RISC-V, a CPU and features that don't make a valid ISA for the triple, in `Optimize` and
+  `Compile` (`DescribeTarget` describes them): ones that make another XLEN than the triple's (for
+  `riscv64`, an RV32 CPU such as `sifive-e31`, or `-64bit`; for either, a CPU only for tuning,
+  such as `rocket`, which makes neither), or extensions that LLVM's RISC-V ISA parser rejects
+  together or for the XLEN (e.g., `+zcf` for `riscv64`) (`RV64 target requires an RV64 CPU`,
+  `RV32 and RV64 can't be combined`, `'zcf' is only supported for 'rv32'`);
+- for 32-bit RISC-V, the ILP32E ABI, which is also the only one for RV32E (the `e` feature),
+  together with the D extension (`ILP32E cannot be used with the D ISA extension`);
+- RISC-V's CHERI ABIs (`Don't know how to lower this ABI`), and MIPS's 64-bit ABIs, `n32` and
+  `n64`, for 32-bit MIPS (`64-bit code requested on a subtarget that doesn't support it!`);
+- in `Compile`, ARM rather than Thumb for Windows, which is Thumb only (clang spells such
+  triples `thumbv7-pc-windows-msvc`): a function without a prologue is `codegen_failure` (`uses
+  ARM instructions, but the target does not support ARM mode execution`), but one with a
+  prologue is a fatal internal error (`No SEH Opcode for instruction STMDB_UPD`); and so is
+  big-endian ARM or Thumb for Windows (`unsupported library call operation`, or a failed
+  assertion first in `coop-hardened`);
+- in `Compile`, little-endian PowerPC for AIX (`cannot create AIX PPC Assembly Printer for a
+  little-endian target`).
+
+The check of object formats in [target specs](#target-specs) also rejects some combinations that
+LLVM would report as fatal errors (e.g., COFF for an operating system other than Windows), since
+the rule that keeps out the many that it crashes on or compiles quietly would otherwise be much
+more complicated; and the checks of relocation and code models above predate this policy.
 
 ## Request kinds
 
@@ -366,11 +402,11 @@ The `options` say what to run:
   takes it: e.g., `default<O2>`, `lto<O3>`, or `function(instcombine),globaldce`. An empty
   pipeline runs no passes, which makes `Optimize` a request to load, link, reconcile, and verify
   modules (and to convert between bitcode and textual IR). A pipeline that doesn't parse is
-  `invalid_pipeline`, and so is one with the optimization level `Os` or `Oz` as a pass parameter
-  (e.g., `default<Oz>`), which LLVM 23 no longer has (and reports as a fatal error): size
-  optimization comes from the `optsize` and `minsize` function attributes instead. `coop` doesn't restrict which passes a pipeline names: passes that
-  print write to stderr, and the few that write files (e.g., `dot-cfg`) write them to `coop`'s
-  working directory.
+  `invalid_pipeline`, but one with the optimization level `Os` or `Oz` as a pass parameter (e.g.,
+  `default<Oz>`), which LLVM 23 no longer has, is a [fatal
+  error](#fatal-errors-that-coop-leaves-to-llvm). `coop` doesn't restrict which passes a
+  pipeline names: passes that print write to stderr, and the few that write files (e.g.,
+  `dot-cfg`) write them to `coop`'s working directory.
 - `preserve`, if present, internalizes the module before the pipeline runs: every function,
   global variable, alias, and ifunc that the module defines with external linkage becomes
   internal, except those named in the list (by their IR names). The pipeline can then delete what
@@ -451,6 +487,7 @@ does):
 Errors that the code generator reports as error diagnostics, e.g. an inline-assembly operand that
 no register satisfies or an instruction that the integrated assembler doesn't know, are
 `codegen_failure`, and the diagnostics carry the details. But LLVM reports a few problems with the
-module as fatal errors, which crash `coop` (see [exit statuses](#exit-statuses)): most notably,
+module as fatal errors, which crash `coop` (see [exit statuses](#exit-statuses), and the [known
+ones](#fatal-errors-that-coop-leaves-to-llvm) for target specs and ABIs): most notably,
 IR that the target's instruction selection can't handle (`LLVM ERROR: Cannot select: ...`), such
 as another target's intrinsic or thread-local variables on GPU targets.

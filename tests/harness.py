@@ -4,7 +4,7 @@ environment variable), and fails any test whose coop printed a UBSan report."""
 import os
 import unittest
 
-from coop_client import Coop
+from coop_client import EXIT_FATAL_ERROR, Coop, CoopCrash
 
 UBSAN_MARKER = "runtime error:"
 
@@ -34,6 +34,20 @@ class CoopTestCase(unittest.TestCase):
         coop.expect_ubsan = expect_ubsan
         self.addCleanup(self._finish, coop)
         return coop
+
+    def assertKnownCrash(self, request, message=None, status=EXIT_FATAL_ERROR):
+        """Checks that request(coop) crashes a new coop process, as docs/protocol.md says it does
+        (for one of the fatal errors that coop leaves to LLVM): with LLVM's message, if given,
+        and with the exit status of a fatal usage error, unless status is None."""
+        coop = self.start()
+        with self.assertRaises(CoopCrash) as cm:
+            request(coop)
+        crash = cm.exception
+        if message is not None:
+            self.assertIn("LLVM ERROR: " + message, crash.stderr)
+        if status is not None:
+            self.assertEqual(crash.returncode, status, crash.stderr[-4000:])
+        return crash
 
     def _finish(self, coop):
         try:

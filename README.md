@@ -61,10 +61,11 @@ Python, written from that specification.
 
 What `coop` checks: every request is decoded completely, with bounds checks, before anything is
 done, and malformed requests get error responses; input modules and optimized ones go through
-LLVM's verifier; and target specs, relocation and code models, and ABIs that LLVM would report a
-fatal error for (or fail an assertion on) are rejected up front. What it doesn't: LLVM's bitcode
-reader isn't hardened against corrupt input, and some IR (e.g., an operation the target can't
-select) crashes LLVM. A crash ends the process with a message on stderr; the protocol being
+LLVM's verifier; and target specs, relocation and code models, and ABIs that a release build of
+LLVM would quietly get wrong or crash on with undefined behavior are rejected up front. What it
+doesn't: what LLVM reliably reports as a fatal error is left to LLVM (`docs/protocol.md` lists
+the target specs and ABIs known to be such); LLVM's bitcode reader isn't hardened against
+corrupt input; and some IR (e.g., an operation the target can't select) crashes LLVM. A crash ends the process with a message on stderr; the protocol being
 stateless, a client starts a new one and carries on. In short, `coop` trusts its client the way a
 compiler trusts its own input.
 

@@ -25,7 +25,7 @@ PLAIN, CONFLICTING, USES_F, X86_PIC, AARCH64_LARGE, RISCV_ABI, WASM, UNVERIFIABL
 NUM_MODULES = 14
 
 PIPELINES = [
-    "", "default<O0>", "default<O1>", "default<O2>", "default<O3>", "default<Os>", "default<Oz>",
+    "", "default<O0>", "default<O1>", "default<O2>", "default<O3>",
     "lto<O2>", "thinlto-pre-link<O2>", "instcombine", "function(sroa,instcombine)", "globaldce",
     "inline", "verify", "bogus", "default<O9>", "function(", "loop(instcombine)",
 ]

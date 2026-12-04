@@ -4,7 +4,6 @@
 #include "fuzzing.h"
 #include "modules.h"
 
-#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
 #include "llvm/Analysis/LoopAnalysisManager.h"
@@ -75,24 +74,6 @@ PipelineTuningOptions tuningOptions(const OptimizeOptions &O) {
   return PTO;
 }
 
-// LLVM 23 reports a fatal error, rather than a parse error, for the optimization levels Os and Oz
-// as pass parameters (e.g., default<Oz> or loop-unroll<Os;...>), which no longer exist: size
-// optimization comes from the optsize and minsize function attributes instead. Pass parameters
-// are separated by '<', '>', and ';' (and pass names by ',', '(', and ')'), and no pass takes a
-// parameter or has a name that's Os or Oz otherwise, so this finds them all.
-Error checkOptimizationLevels(StringRef Pipeline) {
-  SmallVector<StringRef, 16> Pieces;
-  SplitString(Pipeline, Pieces, "<>;,()");
-  for (StringRef Piece : Pieces)
-    if (Piece == "Os" || Piece == "Oz")
-      return requestError(
-        ErrorCode::InvalidPipeline,
-        formatv("invalid pipeline '{0}': LLVM 23 has no optimization level {1}; use O2, and give "
-                "functions the {2} attribute",
-                Pipeline, Piece, Piece == "Os" ? "optsize" : "minsize"));
-  return Error::success();
-}
-
 } // namespace
 
 Error optimize(Module &M, TargetMachine *TM, const OptimizeOptions &Options,
@@ -136,8 +117,6 @@ Error optimize(Module &M, TargetMachine *TM, const OptimizeOptions &Options,
                         formatv("invalid pipeline '{0}': not one of the fuzzer's pipelines",
                                 Options.Pipeline));
 #endif
-  if (Error E = checkOptimizationLevels(Options.Pipeline))
-    return E;
   ModulePassManager MPM;
   if (Error E = PB.parsePassPipeline(MPM, Options.Pipeline))
     return requestError(ErrorCode::InvalidPipeline,
