@@ -294,9 +294,8 @@ ones in LLVM 23 (with their messages), which fuzzing `coop` and sweeps of target
   for accesses through the TOC (`Medium code model is not supported on AIX.`); AArch64's large
   code model, for thread-local variables other than local-exec ones (`ELF TLS only supported in
   small memory model or in local exec TLS model`); x32's large code model, for calls among
-  others; and the PIC relocation model, for jump tables on MSP430 and for thread-local variables
-  on z/OS (these last three with messages such as `Cannot select: ...`, some after a failed
-  assertion in `coop-hardened`).
+  others; and the PIC relocation model, for jump tables on MSP430 (these last two with messages
+  such as `Cannot select: ...`, some after a failed assertion in `coop-hardened`).
 
 The check of object formats in [target specs](#target-specs) also rejects some combinations that
 LLVM would report as fatal errors (e.g., COFF for an operating system other than Windows), since
@@ -497,10 +496,19 @@ does):
   section of its own (e.g., `.text.name` and `.data.name` on ELF), so a linker can drop the unused
   ones.
 
+Thread-local variables in the module (after the optimization step, which may drop unused ones)
+are `unsupported` where LLVM 23 would fail an assertion, crash, or quietly compile them as for
+another object format or operating system: for UEFI with COFF (e.g., `x86_64-unknown-uefi`),
+R600, and z/OS; for AMDGPU and SPIR-V with emulated TLS (e.g., for OpenBSD); and, unless TLS is
+emulated, for ARM and Thumb Mach-O for an operating system other than Darwin and Windows (e.g.,
+`thumbv7m-apple-macho`), and for AArch64 where Mach-O and Darwin don't go together (e.g.,
+`aarch64-apple-macosx-elf`) or that is big-endian for Darwin. (Targets without any TLS, such as
+NVPTX, AVR, and BPF, report fatal errors for them; see below.)
+
 Errors that the code generator reports as error diagnostics, e.g. an inline-assembly operand that
 no register satisfies or an instruction that the integrated assembler doesn't know, are
 `codegen_failure`, and the diagnostics carry the details. But LLVM reports a few problems with the
 module as fatal errors, which crash `coop` (see [exit statuses](#exit-statuses), and the [known
-ones](#fatal-errors-that-coop-leaves-to-llvm) for target specs and ABIs): most notably,
+ones](#fatal-errors-that-coop-leaves-to-llvm) for target specs, ABIs, and models): most notably,
 IR that the target's instruction selection can't handle (`LLVM ERROR: Cannot select: ...`), such
 as another target's intrinsic or thread-local variables on GPU targets.

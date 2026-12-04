@@ -81,6 +81,11 @@ llvm::Expected<std::unique_ptr<llvm::TargetMachine>>
 createTargetMachineForModule(const ResolvedTarget &RT, llvm::Module &M,
                              const MachineOptions &Options);
 
+/// Fails with unsupported if \p M has thread-local variables and \p TM's target can't compile
+/// them (where LLVM would fail an assertion, crash, or quietly compile them as for another
+/// object format or operating system).
+llvm::Error checkThreadLocals(const llvm::Module &M, const llvm::TargetMachine &TM);
+
 } // namespace coop
 
 #endif // COOP_TARGET_H

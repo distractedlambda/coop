@@ -159,7 +159,8 @@ rhombus/coop-hardened/              depends on the hardened executables' package
   `Optimize` and `Compile`.
 - `target.{h,cpp}`: target-spec decoding and resolution, and `TargetMachine`
   construction, including the module-flag defaults and the checks of relocation and code models
-  that keep LLVM from quietly compiling ones a target lacks.
+  that keep LLVM from quietly compiling ones a target lacks; and the check of thread-local
+  variables before code generation.
 - `diagnostics.{h,cpp}`: the context diagnostic handler, which appends to the response's
   diagnostics (respecting LLVM's remark filters) and keeps error diagnostics from exiting.
 - `handlers/{info,targets,optimize,compile}.cpp`: one file per request kind.
@@ -572,6 +573,11 @@ Rhombus library, and hardening (fuzzing, stress tests, README). What is left of 
   mutations guided by a dictionary; fuzzing LLVM's pipeline-text parser through coop (a short
   unguided run against the system LLVM found nothing); triples beyond the sweep of
   architecture × OS × object format (vendors, environments, versions, subarchitectures).
+- UEFI target specs (see the 2026-12-04 log): reject ARM and Thumb UEFI, 32-bit x86 UEFI (or
+  just its objects), and x86-64 UEFI with a format other than COFF, after a sweep of UEFI
+  triples with ordinary modules.
+- A thread-local stand-in module for `coop-fuzz`, so it exercises `checkThreadLocals` (the
+  targets without TLS would then need entries in `fuzz/known-fatal-errors.cpp`).
 - `DescribeTarget`'s CPU list for RISC-V includes the other XLEN's CPUs and those only for
   tuning, which a target spec for that triple can't use; it could leave them out, or
   mark them.
@@ -605,6 +611,23 @@ file's git history has them in full.
   `docs/protocol.md`): AArch64's large model with non-local-exec TLS; x32's large model with
   calls (and more with PIC); MSP430's PIC with jump tables; z/OS's PIC with TLS. M68k isn't in
   LLVM's `all`, so its rule went away.
-- Not a model problem, and left for later: `thumbv7m-apple-macho` (ARM Mach-O without an OS)
-  with thread-local variables fails an assertion in `test` ("Only ELF implemented here") and
-  compiles quietly in release builds, for every model.
+- Not a model problem: `thumbv7m-apple-macho` (ARM Mach-O without an OS) with thread-local
+  variables fails an assertion in `test` ("Only ELF implemented here") and compiles quietly in
+  release builds, for every model; see the next entry.
+
+### 2026-12-04: thread-local variables
+
+- A sweep of thread-local variables (general-dynamic, local-exec, initial-exec, external, and
+  unused; static and PIC; objects and assembly) on the 2,222 triples that coop accepted out of
+  48 architecture names × 22 operating systems × 4 object formats found 267 where a release
+  build crashes (unreachable code or a segfault) or `test` fails an assertion that release
+  builds skip. Now `Compile` rejects thread-local variables that remain after the pipeline
+  (`checkThreadLocals`) for UEFI with COFF, R600, z/OS, emulated TLS on AMDGPU and SPIR-V, ARM
+  and Thumb Mach-O for an OS other than Darwin and Windows (without emulated TLS), and AArch64
+  where Mach-O and Darwin don't go together or big-endian Darwin. Targets with no TLS at all
+  (NVPTX, AVR, BPF, Lanai, MSP430, AMDGPU) report `Cannot select`, which stays LLVM's.
+- Found along the way, and not about TLS: UEFI triples are broken for more than TLS. ARM and
+  Thumb UEFI fail an assertion in `test` for any module (MCAsmInfo and the triple disagree on
+  exception handling) and segfault in release builds when writing objects; `i386-unknown-uefi`
+  segfaults writing objects; and `x86_64-unknown-uefi-elf` asserts that UEFI is COFF only (and
+  segfaults in release builds). The object-format rule should reject these; see the backlog.

@@ -272,6 +272,32 @@ bool supportsABI(const Triple &TT, StringRef Name) {
   return true;
 }
 
+// Whether a target can compile thread-local variables, as far as needed to keep LLVM from
+// asserting, crashing, or quietly compiling them as for another object format or operating
+// system (found by compiling thread-local variables of every TLS model, defined, external, and
+// unused, for every triple of a sweep of architectures, operating systems, and object formats).
+// Where a target has no TLS at all (e.g., NVPTX, AVR, or BPF), LLVM reports a fatal error,
+// which coop leaves to LLVM.
+bool supportsThreadLocals(const Triple &TT, bool EmulatedTLS) {
+  // LLVM has no TLS for UEFI (whose object format is COFF; LLVM's lowering expects Windows), for
+  // R600, or for z/OS.
+  if ((TT.isUEFI() && TT.isOSBinFormatCOFF()) || TT.getArch() == Triple::r600 || TT.isOSzOS())
+    return false;
+  // Emulated TLS makes control variables in the default address space, which doesn't hold
+  // AMDGPU's and SPIR-V's globals.
+  if (EmulatedTLS)
+    return !TT.isAMDGCN() && !TT.isSPIRV();
+  // ARM lowers TLS for Darwin, Windows, and otherwise ELF only, and quietly compiles ELF's for
+  // Mach-O without assertions (e.g., for thumbv7m-apple-macho). AArch64 lowers it for Darwin
+  // with Mach-O only (and only little-endian), and hits unreachable code otherwise.
+  if (TT.isARM() || TT.isThumb())
+    return !TT.isOSBinFormatMachO() || TT.isOSDarwin() || TT.isOSWindows();
+  if (TT.isAArch64())
+    return TT.isOSBinFormatMachO() == TT.isOSDarwin() &&
+           !(TT.isOSDarwin() && TT.getArch() == Triple::aarch64_be);
+  return true;
+}
+
 } // namespace
 
 Expected<std::unique_ptr<TargetMachine>>
@@ -342,6 +368,18 @@ createTargetMachineForModule(const ResolvedTarget &RT, Module &M, const MachineO
   if (std::optional<uint64_t> Threshold = M.getLargeDataThreshold())
     (*TM)->setLargeDataThreshold(*Threshold);
   return TM;
+}
+
+Error checkThreadLocals(const Module &M, const TargetMachine &TM) {
+  const Triple &TT = TM.getTargetTriple();
+  if (supportsThreadLocals(TT, TM.useEmulatedTLS()))
+    return Error::success();
+  for (const GlobalVariable &GV : M.globals())
+    if (GV.isThreadLocal())
+      return requestError(ErrorCode::Unsupported,
+                          formatv("'{0}' has no thread-local storage (for @{1})", TT.str(),
+                                  GV.getName()));
+  return Error::success();
 }
 
 } // namespace coop

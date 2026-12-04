@@ -502,6 +502,43 @@ class ErrorTest(CoopTestCase):
                 self.assertError(ErrorCode.UNSUPPORTED, "relocation model", target=X86_64,
                                  reloc_model=model)
 
+    def test_unsupported_thread_locals(self):
+        # LLVM fails an assertion for these (and without assertions compiles ARM's thread-local
+        # variables for Mach-O as for ELF), crashes, or hits unreachable code.
+        tls = """
+            @t = thread_local global i32 0
+            define ptr @f() {
+              ret ptr @t
+            }
+            """
+        unused = "@u = internal thread_local global i32 0\n" + ARITH
+        cases = [
+            ("thumbv7m-apple-macho", tls),
+            ("armv7-unknown-linux-gnueabi-macho", tls),
+            ("aarch64-unknown-unknown-macho", tls),
+            ("aarch64-apple-macosx-elf", tls),
+            ("aarch64_be-apple-macosx", tls),
+            ("aarch64-unknown-uefi", tls),
+            ("x86_64-unknown-uefi", tls),
+            ("r600-unknown-unknown", tls),
+            ("s390x-ibm-zos", tls),
+            ("amdgcn-unknown-openbsd", unused),  # emulated TLS
+        ]
+        for triple, ir in cases:
+            with self.subTest(triple=triple):
+                self.assertError(ErrorCode.UNSUPPORTED, "has no thread-local storage", modules=[ir],
+                                 target={"triple": triple}, output_kind=ASM)
+        # A pipeline can drop the unused ones first.
+        self.coop.compile([unused], target={"triple": "thumbv7m-apple-macho"},
+                          optimize={"pipeline": "globaldce"})
+        # Mach-O and COFF are fine for the operating systems they belong to, and so is emulated
+        # TLS for ARM.
+        for triple in ("thumbv7m-none-eabi", "armv7-apple-ios", "thumbv7-pc-windows-msvc",
+                       "arm64-apple-macosx", "aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc",
+                       "armv7-unknown-openbsd-macho"):
+            with self.subTest(triple=triple):
+                self.coop.compile([tls], target={"triple": triple})
+
     def test_fatal_reloc_models(self):
         # AIX supports only PIC, which LLVM reports as a fatal usage error.
         self.assertKnownCrash(

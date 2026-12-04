@@ -82,6 +82,9 @@ Error handleCompile(RequestContext &Ctx) {
   if (Optimize)
     if (Error E = optimize(**M, TM->get(), *Optimize, Ctx.Diagnostics))
       return E;
+  // After the pipeline, which may have dropped unused thread-local variables.
+  if (Error E = checkThreadLocals(**M, **TM))
+    return E;
 
   // Code generation writes into a buffer of its own, which starts empty: object writers can seek
   // within their output.

@@ -412,7 +412,12 @@ because @tt{coop} keeps no state between requests).
   options that change it apply (see @rhombus(coop.Process)'s
   @rhombus(args)). A target that can't emit the requested
   @rhombus(output) is @rhombus(#'unsupported); in LLVM 23,
-  NVPTX and XCore emit only assembly.
+  NVPTX and XCore emit only assembly. So is a module with
+  thread-local variables (that remain after the
+  optimization step) for a target whose thread-local
+  storage LLVM would get wrong, e.g.
+  @tt{thumbv7m-apple-macho} (Mach-O, but not for Darwin);
+  @tt{docs/protocol.md} lists them (as of LLVM 23).
 
   Errors that the code generator reports as error
   diagnostics (e.g., an inline-assembly constraint that no
