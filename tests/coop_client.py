@@ -290,14 +290,17 @@ def encode_codegen_options(e, output_kind=OutputKind.OBJECT, opt_level=OptLevel.
     return e
 
 
-def compile_body(modules, link_only_needed=False, target=None, optimize=None, **codegen):
+def compile_body(modules, link_only_needed=False, target=None, optimize=None, final_module=None,
+                 **codegen):
     """Encodes a Compile request; target is a dict of encode_target_spec's keyword arguments
     (None for a spec without a triple, CPU, or features), optimize is None or a dict of
-    encode_optimize_options's, and codegen holds encode_codegen_options's."""
+    encode_optimize_options's, final_module is None or an OutputFormat, and codegen holds
+    encode_codegen_options's."""
     e = encode_modules(Encoder().u8(RequestKind.COMPILE), modules, link_only_needed)
     encode_target_spec(e, **(target or {}))
     e.option(optimize, lambda e, o: encode_optimize_options(e, **o))
     encode_codegen_options(e, **codegen)
+    e.option(final_module, Encoder.u8)
     return e.build()
 
 
@@ -416,11 +419,18 @@ class Coop:
 
     def compile(self, modules, **kwargs):
         """Sends a Compile request (see compile_body) and returns its Response, whose result is
-        the output: bytes for an object file, str for assembly."""
+        the output: bytes for an object file, str for assembly. The Response's final_module is
+        the final module, if the request asked for it (bytes for bitcode, str for textual IR),
+        or else None."""
         assembly = kwargs.get("output_kind", OutputKind.OBJECT) == OutputKind.ASSEMBLY
-        response = self.request(compile_body(modules, **kwargs), Decoder.bytes)
+        final_text = kwargs.get("final_module") == OutputFormat.TEXT
+        response = self.request(compile_body(modules, **kwargs),
+                                lambda d: (d.bytes(), d.option(Decoder.bytes)))
+        response.result, response.final_module = response.result
         if assembly:
             response.result = response.result.decode("utf-8", errors="replace")
+        if final_text and response.final_module is not None:
+            response.final_module = response.final_module.decode("utf-8", errors="replace")
         return response
 
     # Lifecycle.

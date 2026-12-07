@@ -4,6 +4,7 @@
 #include "fuzzing.h"
 
 #include "llvm/Bitcode/BitcodeReader.h"
+#include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
@@ -19,6 +20,26 @@
 using namespace llvm;
 
 namespace coop {
+
+ModuleFormat readModuleFormat(wire::Reader &R, StringRef What) {
+  return static_cast<ModuleFormat>(
+    R.enumValue(static_cast<uint8_t>(ModuleFormat::Text), /*ZeroIsValid=*/true, What));
+}
+
+void writeModule(const Module &M, ModuleFormat Format, raw_ostream &OS) {
+  if (Format == ModuleFormat::Text) {
+    M.print(OS, nullptr);
+    return;
+  }
+  // The bitcode writer appends straight to the vector of a raw_svector_ostream (as the response
+  // writer's are), and backpatches block lengths by their word offsets from the vector's start,
+  // so bitcode that starts at an offset that isn't a multiple of 4 comes out corrupt (or fails an
+  // assertion). Its own buffer starts at 0.
+  SmallVector<char, 0> Buffer;
+  raw_svector_ostream BufferOS(Buffer);
+  WriteBitcodeToFile(M, BufferOS);
+  OS << StringRef(Buffer.data(), Buffer.size());
+}
 
 ModuleInputs readModules(wire::Reader &R) {
   ModuleInputs Inputs;

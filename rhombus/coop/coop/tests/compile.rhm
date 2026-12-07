@@ -83,6 +83,31 @@ check:
   ~is #'invalid_pipeline
 
 //==============================================================================
+// The final module
+
+// An atomic operation that x86-64 has no instruction for, which code
+// generation expands into a compare-and-exchange loop in the IR.
+def nand = ir(
+  "define i32 @nand(ptr %p, i32 %v) {",
+  "  %r = atomicrmw nand ptr %p, i32 %v seq_cst",
+  "  ret i32 %r",
+  "}")
+
+block:
+  fun final(format, ~output: output = #'object):
+    p.compile(nand, ~triple: x86_64, ~output: output, ~final_module: format)
+      .final_module
+  let text_module = final(#'text)
+  check:
+    final(#false) ~is #false
+    text_module.contains("cmpxchg") ~is #true
+    text_module.contains("atomicrmw nand") ~is #false
+    final(#'text, ~output: #'assembly) ~is text_module
+    starts_with(final(#'bitcode), #"BC\xC0\xDE") ~is #true
+    // Bitcode loads again, as the same module.
+    p.optimize(final(#'bitcode), ~output: #'text).module ~is text_module
+
+//==============================================================================
 // Codegen errors
 
 block:

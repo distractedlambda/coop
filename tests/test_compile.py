@@ -4,8 +4,9 @@ import signal
 import struct
 
 from coop_client import (
-    EXIT_FATAL_ERROR, CodeModel, CoopCrash, CoopError, Encoder, ErrorCode, OptLevel, OutputKind,
-    RelocModel, RequestKind, Severity, compile_body, encode_modules, encode_target_spec)
+    EXIT_FATAL_ERROR, CodeModel, CoopCrash, CoopError, Decoder, Encoder, ErrorCode, OptLevel,
+    OutputFormat, OutputKind, RelocModel, RequestKind, Severity, compile_body, encode_modules,
+    encode_target_spec)
 from harness import CoopTestCase
 from test_targets import ARCHES
 
@@ -348,6 +349,72 @@ class OptionsTest(CoopTestCase):
                              args)
 
 
+# An atomic operation that x86-64 has no instruction for, which code generation expands into a
+# compare-and-exchange loop in the IR, before it selects instructions.
+NAND = """
+define i32 @nand(ptr %p, i32 %v) {
+  %r = atomicrmw nand ptr %p, i32 %v seq_cst
+  ret i32 %r
+}
+"""
+
+
+class FinalModuleTest(CoopTestCase):
+    def test_absent(self):
+        self.assertIsNone(self.coop.compile([ARITH], target=X86_64).final_module)
+
+    def test_text(self):
+        for kind in OutputKind:
+            for level in OptLevel:
+                with self.subTest(kind=kind.name, level=level.name):
+                    response = self.coop.compile(
+                        [NAND], target=X86_64, output_kind=kind, opt_level=level,
+                        final_module=OutputFormat.TEXT)
+                    self.assertIn("define i32 @nand", response.final_module)
+                    self.assertIn("cmpxchg", response.final_module)
+                    self.assertNotIn("atomicrmw nand", response.final_module)
+                    # The output is the same as without the final module.
+                    plain = self.coop.compile(
+                        [NAND], target=X86_64, output_kind=kind, opt_level=level).result
+                    self.assertEqual(response.result, plain)
+
+    def test_after_optimize_step(self):
+        options = {"pipeline": "default<O2>", "preserve": ["main"]}
+        final = self.coop.compile(
+            [MAIN, HELPER], target=X86_64, optimize=options,
+            final_module=OutputFormat.TEXT).final_module
+        self.assertIn("define i32 @main", final)
+        self.assertNotIn("@helper", final)
+
+    def test_bitcode(self):
+        # Bitcode loads again, as the same module as the textual IR (Darwin's in a wrapper).
+        for triple, magic in (("x86_64-unknown-linux-gnu", b"BC\xc0\xde"),
+                              ("arm64-apple-macosx", b"\xde\xc0\x17\x0b")):
+            with self.subTest(triple=triple):
+                target = {"triple": triple}
+                bitcode = self.coop.compile(
+                    [NAND], target=target, final_module=OutputFormat.BITCODE).final_module
+                self.assertEqual(bitcode[:4], magic)
+                text = self.coop.compile(
+                    [NAND], target=target, final_module=OutputFormat.TEXT).final_module
+                self.assertEqual(self.coop.optimize([bitcode]).result, text)
+
+    def test_every_arch(self):
+        # The final module follows the output, at any offset in the response, which the bitcode
+        # writer once got wrong (see writeModule); it loads and verifies again.
+        for arch in ARCHES:
+            for kind in OutputKind:
+                with self.subTest(arch=arch, kind=kind.name):
+                    try:
+                        response = self.coop.compile(
+                            [ARITH], target={"triple": arch}, output_kind=kind,
+                            final_module=OutputFormat.BITCODE)
+                    except CoopError as e:
+                        self.assertEqual(e.code, ErrorCode.UNSUPPORTED)
+                        continue
+                    self.assertIn("define", self.coop.optimize([response.final_module]).result)
+
+
 class OptimizeStepTest(CoopTestCase):
     def test_optimize_and_compile(self):
         options = {"pipeline": "default<O2>", "preserve": ["main"]}
@@ -658,27 +725,37 @@ class DecodingTest(CoopTestCase):
         if fragment:
             self.assertIn(fragment, cm.exception.message)
 
+    @staticmethod
+    def decode_result(d):
+        return d.bytes(), d.option(Decoder.bytes)
+
     def test_valid_body(self):
-        self.coop.request(compile_body([ARITH], target=X86_64), lambda d: d.bytes())
+        self.coop.request(compile_body([ARITH], target=X86_64), self.decode_result)
 
     def test_no_modules(self):
         self.assert_malformed(compile_body([], target=X86_64), "at least one module")
 
     def test_invalid_enums(self):
-        # codegen_options ends with four enums and two absent option<bool>s.
-        for index, value, name in ((-6, 2, "output kind"), (-5, 4, "optimization level"),
-                                   (-4, 7, "relocation model"), (-3, 6, "code model")):
+        # codegen_options ends with four enums and two absent option<bool>s, and the request with
+        # the final_module option.
+        for index, value, name in ((-7, 2, "output kind"), (-6, 4, "optimization level"),
+                                   (-5, 7, "relocation model"), (-4, 6, "code model")):
             with self.subTest(name=name):
                 body = bytearray(compile_body([ARITH], target=X86_64))
                 body[index] = value
                 self.assert_malformed(bytes(body), f"invalid {name} {value}")
 
     def test_invalid_option_bools(self):
-        # Without the two absent option<bool>s that end it.
-        body = compile_body([ARITH], target=X86_64)[:-2]
-        self.assert_malformed(body + b"\x01\x02\x00", "invalid bool 2")
-        self.assert_malformed(body + b"\x00\x01\x02", "invalid bool 2")
-        self.assert_malformed(body + b"\x03\x00", "invalid option tag 3")
+        # Without the two absent option<bool>s and the absent final_module that end it.
+        body = compile_body([ARITH], target=X86_64)[:-3]
+        self.assert_malformed(body + b"\x01\x02\x00\x00", "invalid bool 2")
+        self.assert_malformed(body + b"\x00\x01\x02\x00", "invalid bool 2")
+        self.assert_malformed(body + b"\x03\x00\x00", "invalid option tag 3")
+
+    def test_invalid_final_module(self):
+        body = compile_body([ARITH], target=X86_64)[:-1]
+        self.assert_malformed(body + b"\x02", "invalid option tag 2")
+        self.assert_malformed(body + b"\x01\x02", "invalid final module format 2")
 
     def test_invalid_optimize_tag(self):
         e = encode_modules(Encoder().u8(RequestKind.COMPILE), [ARITH])
@@ -691,8 +768,8 @@ class DecodingTest(CoopTestCase):
             [MAIN, HELPER], target={**X86_64, "cpu": "haswell"},
             optimize={"pipeline": "default<O2>", "preserve": ["main"], "inliner_threshold": 50},
             output_kind=ASM, reloc_model=RelocModel.PIC, code_model=CodeModel.SMALL,
-            function_sections=True, data_sections=False)
-        self.coop.request(body, lambda d: d.bytes())
+            function_sections=True, data_sections=False, final_module=OutputFormat.TEXT)
+        self.coop.request(body, self.decode_result)
         for length in range(1, len(body)):
             self.assert_malformed(body[:length])
 

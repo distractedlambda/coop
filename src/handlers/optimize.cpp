@@ -6,7 +6,6 @@
 #include "../protocol.h"
 #include "../target.h"
 
-#include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
@@ -19,15 +18,6 @@ using namespace llvm;
 
 namespace coop {
 
-namespace {
-
-enum class OutputFormat : uint8_t {
-  Bitcode = 0,
-  Text = 1,
-};
-
-} // namespace
-
 Error handleOptimize(RequestContext &Ctx) {
   wire::Reader &R = Ctx.Request;
   ModuleInputs Inputs = readModules(R);
@@ -35,7 +25,7 @@ Error handleOptimize(RequestContext &Ctx) {
   if (R.optionTag())
     Spec = readTargetSpec(R);
   OptimizeOptions Options = readOptimizeOptions(R);
-  auto Format = static_cast<OutputFormat>(R.enumValue(1, /*ZeroIsValid=*/true, "output format"));
+  ModuleFormat Format = readModuleFormat(R, "output format");
   if (Error E = finishDecoding(R))
     return E;
 
@@ -59,12 +49,7 @@ Error handleOptimize(RequestContext &Ctx) {
   if (Error E = optimize(**M, TM.get(), Options, Ctx.Diagnostics))
     return E;
 
-  Ctx.Result.bytesWith([&](raw_ostream &OS) {
-    if (Format == OutputFormat::Bitcode)
-      WriteBitcodeToFile(**M, OS);
-    else
-      (*M)->print(OS, nullptr);
-  });
+  Ctx.Result.bytesWith([&](raw_ostream &OS) { writeModule(**M, Format, OS); });
   return Error::success();
 }
 

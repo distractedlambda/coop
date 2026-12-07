@@ -71,8 +71,12 @@ void decodeResult(uint8_t Kind, wire::Reader &R) {
     break;
   }
   case RequestKind::Optimize:
+    R.bytes();
+    break;
   case RequestKind::Compile:
     R.bytes();
+    if (R.optionTag())
+      R.bytes();
     break;
   default:
     R.fail("an ok response to a request of an unknown kind");

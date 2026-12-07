@@ -110,6 +110,13 @@ class Decoder(private data :: Bytes, private mutable offset :: Nat):
     for List (i in 0..u32()):
       decode_item(this)
 
+  // Absent is `#false`.
+  method option(decode_value :: Function.of_arity(1)):
+    match u8()
+    | 0: #false
+    | 1: decode_value(this)
+    | v: throw_failure("coop: malformed response: invalid option tag " +& v)
+
   method finish():
     unless offset == data.length()
     | throw_failure(

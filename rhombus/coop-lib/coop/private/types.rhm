@@ -173,6 +173,7 @@ class Optimized(
 
 class Compiled(
   output :: Bytes || String,
+  final_module :: maybe(Bytes || String),
   diagnostics :: List.of(Diagnostic))
 
 //==============================================================================

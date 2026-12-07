@@ -11,6 +11,7 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/Error.h"
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,7 @@ class LLVMContext;
 class Module;
 class TargetMachine;
 class Twine;
+class raw_ostream;
 } // namespace llvm
 
 namespace coop {
@@ -28,6 +30,18 @@ struct ModuleInputs {
   std::vector<llvm::StringRef> Modules;
   bool LinkOnlyNeeded = false;
 };
+
+/// The format of a module in a response (Optimize's output_format, Compile's final_module).
+enum class ModuleFormat : uint8_t {
+  Bitcode = 0,
+  Text = 1,
+};
+
+/// Decodes a module format; \p What names it in the reader's failure message.
+ModuleFormat readModuleFormat(wire::Reader &R, llvm::StringRef What);
+
+/// Writes \p M to \p OS in \p Format.
+void writeModule(const llvm::Module &M, ModuleFormat Format, llvm::raw_ostream &OS);
 
 /// Decodes a modules structure. An empty list makes the reader fail.
 ModuleInputs readModules(wire::Reader &R);

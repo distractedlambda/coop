@@ -357,12 +357,14 @@ because @tt{coop} keeps no state between requests).
       function_sections :: Boolean || matching(#'default) = #'default,
     ~data_sections:
       data_sections :: Boolean || matching(#'default) = #'default,
+    ~final_module: final_module :: maybe(Any.of(#'bitcode, #'text)) = #false,
   ) :: coop.Compiled
 ){
   Compiles @rhombus(modules) to an object file (a byte
   string) or to assembly (a string), as @rhombus(output)
   selects, optionally running an optimization pipeline over
-  them first.
+  them first, and optionally returning the module as code
+  generation left it.
 
   The @rhombus(modules) are loaded and linked as for
   @rhombus(coop.Process.optimize), and the target is the one
@@ -418,6 +420,22 @@ because @tt{coop} keeps no state between requests).
   storage LLVM would get wrong, e.g.
   @tt{thumbv7m-apple-macho} (Mach-O, but not for Darwin);
   @tt{docs/protocol.md} lists them (as of LLVM 23).
+
+  If @rhombus(final_module) isn't @rhombus(#false), the
+  result's @rhombus(coop.Compiled.final_module) is the
+  module as it was once the code generator was done with it,
+  as bitcode (a byte string) or as textual IR (a string), as
+  @rhombus(final_module) selects. Code generation changes
+  the IR before it selects instructions, so this is neither
+  the module of @rhombus(modules) nor the one that the
+  optimization step made; e.g., LLVM's IR passes for code
+  generation expand atomic operations that the target
+  lacks, lower intrinsics such as @tt{llvm.memcpy} and the
+  stack protector, and move instructions closer to their
+  uses, all depending on @rhombus(opt_level) and the target.
+  The final module isn't verified (although it has been
+  valid IR in every case tried), and compiling it again
+  needn't give the same output.
 
   Errors that the code generator reports as error
   diagnostics (e.g., an inline-assembly constraint that no
@@ -521,15 +539,18 @@ because @tt{coop} keeps no state between requests).
   )
   class coop.Compiled(
     output :: Bytes || String,
+    final_module :: maybe(Bytes || String),
     diagnostics :: List.of(coop.Diagnostic),
   )
 ){
   The results of @rhombus(coop.Process.optimize) and
   @rhombus(coop.Process.compile): a module (as bitcode in a
   byte string, or as textual IR in a string) or an object
-  file (in a byte string) or assembly (in a string), along
-  with the diagnostics that LLVM reported while carrying out
-  the request, in the order that it reported them.
+  file (in a byte string) or assembly (in a string), the
+  latter with the final module if the request asked for it
+  (and @rhombus(#false) otherwise), along with the
+  diagnostics that LLVM reported while carrying out the
+  request, in the order that it reported them.
 
   Strings that come from @tt{coop} are decoded from UTF-8
   leniently, with @rhombus(Char"\uFFFD") in place of invalid

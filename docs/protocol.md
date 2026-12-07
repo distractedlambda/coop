@@ -451,14 +451,17 @@ The result is the module as bitcode, as LLVM 23 writes it, or as textual IR.
 ### 5: `Compile`
 
 Compiles a module to an object file or to assembly, optionally running an optimization pipeline
-over it first.
+over it first, and optionally returns the module as code generation left it.
 
 ```
 request = modules                  modules
-          target_spec              target    -- the triple defaults to the primary module's
-          option<optimize_options> optimize  -- absent: no optimization pipeline
+          target_spec              target        -- the triple defaults to the primary module's
+          option<optimize_options> optimize      -- absent: no optimization pipeline
           codegen_options          codegen
-result  = bytes                    output    -- an object file or assembly text
+          option<u8>               final_module  -- absent: don't return it; else its format:
+                                                    0 bitcode | 1 textual IR
+result  = bytes                    output        -- an object file or assembly text
+          option<bytes>            final_module  -- present if the request asked for it
 
 codegen_options = u8           output_kind        -- 0 object | 1 assembly
                   u8           opt_level          -- 0 none | 1 less | 2 default | 3 aggressive
@@ -495,6 +498,16 @@ does):
 - `function_sections` and `data_sections` put every function and every global variable in a
   section of its own (e.g., `.text.name` and `.data.name` on ELF), so a linker can drop the unused
   ones.
+
+If the request asks for the `final_module`, the result also carries the module as it was once
+the code generator was done with it, as bitcode (as LLVM 23 writes it) or as textual IR, like
+`Optimize`'s result. Code generation changes the IR before it selects instructions, so this is
+neither the module the request sent nor the one its optimization step made: e.g., LLVM's IR
+passes for code generation expand atomic operations the target lacks, lower intrinsics such as
+`llvm.memcpy` and the stack protector, and move instructions closer to their uses
+(CodeGenPrepare), all depending on `opt_level` and the target. `coop` doesn't verify it (it
+has been valid IR in every case tried, and `coop` loads it again), but compiling it once more
+needn't give the same output.
 
 Thread-local variables in the module (after the optimization step, which may drop unused ones)
 are `unsupported` where LLVM 23 would fail an assertion, crash, or quietly compile them as for

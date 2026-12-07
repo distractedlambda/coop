@@ -154,7 +154,7 @@ rhombus/coop-hardened/              depends on the hardened executables' package
 - `fuzzing.h`: what a `COOP_FUZZING` build (only `coop-fuzz`) substitutes for LLVM's
 @@nothing@@
 - `modules.{h,cpp}`: decoding `modules`, loading, linking, verification, triple/data-layout
-  reconciliation.
+  reconciliation; and writing a module in a response's format (bitcode or textual IR).
 - `optimize.{h,cpp}`: decoding `optimize_options`, internalizing, and running a pipeline, shared by
   `Optimize` and `Compile`.
 - `target.{h,cpp}`: target-spec decoding and resolution, and `TargetMachine`
@@ -483,7 +483,8 @@ this is a summary of the design.
   difference from an empty spec is an error); `compile` includes the optimization step when any
   of its options is given (an empty pipeline if only `~preserve` or tuning options are).
 - Results are classes (`Info`, `Target`, `TargetDescription`, `Feature`); `optimize` and
-  `compile` return `Optimized`/`Compiled`, which carry the response's diagnostics (the three
+  `compile` return `Optimized`/`Compiled` (the latter with the final module, if
+  `~final_module` asked for it), which carry the response's diagnostics (the three
   query kinds never have any, and the library drops theirs). Text results (textual IR, assembly)
   are decoded leniently into strings; bitcode and objects stay byte strings.
 - Exceptions: `coop.Failure` (extends `Exn.Fail`; executable not found, version mismatch,
@@ -631,3 +632,25 @@ file's git history has them in full.
   exception handling) and segfault in release builds when writing objects; `i386-unknown-uefi`
   segfaults writing objects; and `x86_64-unknown-uefi-elf` asserts that UEFI is COFF only (and
   segfaults in release builds). The object-format rule should reject these; see the backlog.
+
+### 2026-12-06: the final module from `Compile`
+
+- `Compile` takes an `option<u8> final_module` after `codegen` (absent, or `Optimize`'s
+  formats: 0 bitcode, 1 textual IR) and then returns an `option<bytes> final_module` after the
+  output: the module as code generation left it (atomics expanded, intrinsics and the stack
+  protector lowered, CodeGenPrepare's changes). Not verified. The Rhombus library's `compile`
+  takes `~final_module` (`#'bitcode`, `#'text`, or `#false`) and `Compiled` has a
+  `final_module` field; the Python client's `Response` gets a `final_module` attribute.
+- Found on the way: the bitcode writer, given a `raw_svector_ostream`, appends straight to its
+  vector and backpatches block lengths by word offsets from the vector's start, so bitcode that
+  starts at an offset that isn't a multiple of 4 fails an assertion in `test` and comes out
+  corrupt in release builds (Fedora's `libLLVM`: "Invalid bitcode signature" on reload).
+  `Optimize`'s bitcode had always started at offset 4 of the payload, by luck; `writeModule` now
+  writes bitcode into a buffer of its own and copies it (one copy of the bitcode per request).
+- Sweep: 42 architectures × 5 modules (arithmetic, an atomic, `sspreq`, `llvm.memcpy`, a switch)
+  × object/assembly × `-O0`/`-O2`, wherever the compile succeeds without the option: the output is
+  unchanged, and the final module as bitcode loads and verifies again (`test` and `dev`), with
+  the same textual IR as the text format. `coop-fuzz`'s corpus has Compile requests with the
+  final module, and its response check decodes it; a 4-minute round with 7 workers (18M
+  requests) found nothing.
+

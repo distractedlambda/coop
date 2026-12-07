@@ -51,7 +51,7 @@ with its kind:
 | 2 | `ListTargets` | nothing | every target LLVM has |
 | 3 | `DescribeTarget` | a target spec (triple, CPU, features) | data layout, pointer size, endianness, CPUs, features, ... |
 | 4 | `Optimize` | modules, an optional target spec, a pipeline (e.g., `default<O2>`) and options | the module, as bitcode or textual IR |
-| 5 | `Compile` | modules, a target spec, optimization (optional), codegen options | an object file or assembly |
+| 5 | `Compile` | modules, a target spec, optimization (optional), codegen options | an object file or assembly, and optionally the final module |
 
 A response is a status, LLVM's diagnostics, and either the result or an error code and message.
 Modules are bitcode (or textual IR, for convenience), and a request can carry several, which are

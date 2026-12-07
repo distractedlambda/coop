@@ -121,6 +121,9 @@ def requests():
     for modules in ([bytes([MACHO_DATA])], [bytes([AARCH64_LARGE])], [bytes([RISCV_ABI])]):
         for reloc in RelocModel:
             yield compile_body(modules, reloc_model=reloc, output_kind=OutputKind.ASSEMBLY)
+    for m in range(NUM_MODULES):
+        for fmt in OutputFormat:
+            yield compile_body([bytes([m])], final_module=fmt)
 
     # Malformed ones.
     yield b""

@@ -68,6 +68,9 @@ Error handleCompile(RequestContext &Ctx) {
   if (R.optionTag())
     Optimize = readOptimizeOptions(R);
   CodegenOptions Options = readCodegenOptions(R);
+  std::optional<ModuleFormat> FinalModule;
+  if (R.optionTag())
+    FinalModule = readModuleFormat(R, "final module format");
   if (Error E = finishDecoding(R))
     return E;
 
@@ -127,6 +130,11 @@ Error handleCompile(RequestContext &Ctx) {
   }
 
   Ctx.Result.bytes(StringRef(Output.data(), Output.size()));
+  // The module as code generation left it: its IR passes (e.g., CodeGenPrepare, atomic expansion,
+  // the stack protector) change it as they go.
+  Ctx.Result.optionTag(FinalModule.has_value());
+  if (FinalModule)
+    Ctx.Result.bytesWith([&](raw_ostream &OS) { writeModule(**M, *FinalModule, OS); });
   return Error::success();
 }
 
