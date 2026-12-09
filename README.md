@@ -136,14 +136,15 @@ ctest --test-dir build/release --output-on-failure
 ```
 
 leaves `build/release/coop` (and `coop.debug`). The `test` preset's build is the one to test
-changes with; [`PLAN.md`](PLAN.md) records the design behind the builds, and
-[`fuzz/README.md`](fuzz/README.md) describes the fuzzer.
+changes with; [`docs/building.md`](docs/building.md) describes the builds, and
+[`fuzz/README.md`](fuzz/README.md) the fuzzer.
 
 ## Status
 
 COOP works, and its CI builds, tests, and packages every executable; it has no release yet, and
-until its first one, the protocol may change. [`PLAN.md`](PLAN.md) holds the design and the
-roadmap, and [`RELEASING.md`](RELEASING.md) describes how releases are made.
+until its first one, the protocol may change. [`docs/`](docs) holds the design, the plans
+([`docs/backlog.md`](docs/backlog.md)), and how releases are made
+([`docs/releasing.md`](docs/releasing.md)).
 
 ## License
 

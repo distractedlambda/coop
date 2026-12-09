@@ -2,7 +2,7 @@
 # Sets coop's version everywhere it appears: in CMakeLists.txt, as each Rhombus package's own
 # version, and as the version each package requires of the other coop packages it depends on;
 # then checks the result with ci/check-version.sh. The version must be a valid Racket version
-# (see RELEASING.md). Doesn't commit or tag anything.
+# (see docs/releasing.md). Doesn't commit or tag anything.
 #
 # Usage: set-version.sh <version>
 set -euo pipefail

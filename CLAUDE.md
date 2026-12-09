@@ -4,78 +4,67 @@ COOP ("Codegen Out Of Process") is a single `coop` executable, statically linkin
 compilers run as a subprocess for optimization, code generation, and target queries, speaking a
 small binary protocol over stdin/stdout; plus a Rhombus client library.
 
-**Read [`PLAN.md`](PLAN.md) at the start of every session**: it holds the design, the roadmap of
-session-sized chunks, open questions (with the defaults to follow until answered), and a session
-log. Update it at the end of a session (status, checklist, log entry with decisions and
-measurements) and commit it with the work.
+## Docs
+
+Read the ones the task touches, not all of them:
+
+- [`docs/protocol.md`](docs/protocol.md): the protocol, authoritative, including which checks
+  coop makes and which fatal errors it leaves to LLVM.
+- [`docs/design.md`](docs/design.md): how `coop` works inside, the policy for what it checks, and
+  a map of `src/`.
+- [`docs/building.md`](docs/building.md): the build configurations, LLVM's settings, static musl,
+  and benchmark numbers.
+- [`docs/testing.md`](docs/testing.md): the test suites; [`fuzz/README.md`](fuzz/README.md): the
+  fuzzer.
+- [`docs/ci.md`](docs/ci.md): the jobs and caches; [`docs/releasing.md`](docs/releasing.md):
+  versions, packages, and making a release.
+- [`docs/backlog.md`](docs/backlog.md): what's next and ideas for later. Take work from it when
+  the user doesn't say what to do.
+- `rhombus/coop/coop/scribblings/coop.scrbl`: the Rhombus library's reference.
+
+Keep the docs current with the work, in the same commit: they describe what exists, with the
+reasons and measurements behind decisions. No session logs or history.
 
 ## Building
 
-- Four CMake presets (`CMakePresets.json`), each paired with an LLVM install prefix:
-  - `dev`: any installed LLVM 23 found the usual way (e.g., a distribution's `libLLVM`), no
-    sanitizers. For quick iteration.
-  - `test`: `.llvm/test`, built by `scripts/build-llvm.sh --config test` (UBSan with its runtime,
-    LLVM assertions on).
-  - `release`: `.llvm/release`, built by `scripts/build-llvm.sh --config release` (ThinLTO,
-    `-O2`, no assertions or sanitizers, split debug info). On Linux it is a fully static musl
-    executable with mimalloc, built with the host's clang/lld against a sysroot from
-    `scripts/make-musl-sysroot.sh` (`.llvm/musl-sysroot`, made on demand).
-  - `hardened`: `.llvm/hardened` (`--config hardened`), `release` plus LLVM assertions and
-    trapping UBSan; the executable is `coop-hardened`. Releases ship both.
-  - `build-llvm.sh --libc glibc` makes glibc variants of the last two, for comparisons.
-- `cmake --preset <name> && cmake --build --preset <name>`; output lands in `build/<name>/`.
-- Building an LLVM prefix takes 6–10 minutes on 8 cores; run it in the background. Pinned versions
-  of LLVM, mimalloc, and the Alpine sysroot live in `scripts/versions.sh`.
-- Everything under `.llvm/` (downloads, sources, build trees, prefixes, sysroot) is generated and
-  ignored by git. The prefixes can live elsewhere: pass `--prefix` to the script and
-  `-DCOOP_LLVM_PREFIX=...` to CMake.
-- `cmake/ubsan-ignorelist.txt` applies to LLVM and coop alike; every coop-specific entry must say
-  why it exists.
+- Presets `dev` (any installed LLVM 23, for quick iteration), `test` (UBSan, assertions),
+  `release`, and `hardened` (`coop-hardened`); `cmake --preset <name> && cmake --build --preset
+  <name>`, with output in `build/<name>/`. All but `dev` need an LLVM prefix in `.llvm/<name>`
+  from `scripts/build-llvm.sh --config <name>`, which takes 6–10 minutes on 8 cores; run it in
+  the background. Everything under `.llvm/` is generated and ignored by git.
+- Every coop-specific entry in `cmake/ubsan-ignorelist.txt` must say why it exists.
+- When the pinned versions in `scripts/versions.sh` change, update `licenses/` (see
+  `licenses/README.md`).
+- coop's version (in `CMakeLists.txt`, also the Rhombus packages') changes only with
+  `scripts/set-version.sh`; see `docs/releasing.md`.
 
 ## CI
 
-- `.github/workflows/ci.yml` stays thin; its steps live in `scripts/ci/` (and `build-llvm.sh`) so
-  they also run outside of GitHub Actions, e.g., in an `ubuntu:24.04` container to rehearse a
-  Linux job. LLVM prefixes are cached under keys from `scripts/ci/llvm-cache.sh`; changing any
-  file it hashes rebuilds all nine prefixes in CI (30–90 minutes each). Passing coop builds are
-  cached too (`scripts/ci/coop-cache.sh`), so changes that touch only the Rhombus library don't
-  rebuild coop; the `rhombus` jobs test the library against those cached builds.
-- Check workflows with `actionlint` and scripts with `shellcheck` before committing.
+- Check the workflow with `actionlint` and scripts with `shellcheck` before committing.
+- Changing any file that `scripts/ci/llvm-cache.sh` hashes rebuilds all nine LLVM prefixes in CI
+  (30–90 minutes each).
 - Nobody but the user can push, so CI results come back from them; make each round trip count.
-- A tag `v<version>` makes a draft GitHub release (`v<version>-<suffix>` a draft prerelease,
-  which the package catalog ignores); [`RELEASING.md`](RELEASING.md) describes releases,
-  versions (coop's is in `CMakeLists.txt` and is also the Rhombus packages'; it must be a valid
-  Racket version; `scripts/set-version.sh` changes it everywhere, and
-  `scripts/ci/check-version.sh` checks that all agree), and the package catalog.
-- `coop -licenses` prints the license texts in `licenses/`, which CMake embeds; update them (see
-  `licenses/README.md`) when the pinned versions in `scripts/versions.sh` change.
 
 ## Protocol and tests
 
-- [`docs/protocol.md`](docs/protocol.md) is the authoritative protocol spec; change it together
-  with any change to the wire format, and keep `tests/coop_client.py` (an independent client
-  written from the spec, not from the C++) in step with it.
-- Tests: `ctest --test-dir build/<preset> --output-on-failure` runs the end-to-end suite in
-  `tests/` (Python 3.10+, standard library only) against that preset's `coop`; or run
-  `COOP=<path> python3 -m unittest discover -s tests` directly. Run it against `test` (UBSan,
-  assertions) before committing, and against `release`/`hardened` when touching the build.
-- `scripts/bench.py` benchmarks a build through the protocol (timing `Compile` requests); run it
-  under `hyperfine` to compare builds.
+- A protocol change means changing `docs/protocol.md`, `tests/coop_client.py` (an independent
+  client written from the spec, not from the C++), the Rhombus library, and its docs together.
+- `ctest --test-dir build/<preset> --output-on-failure` runs the Python suite (or `COOP=<path>
+  python3 -m unittest discover -s tests`). Run it against `test` before committing, and against
+  `release` and `hardened` when touching the build.
+- `scripts/ci/test-rhombus.sh build/<preset>/coop` runs the Rhombus suite; run it too when
+  touching the protocol or the library.
 
 ## Rhombus library
 
-- `rhombus/coop-lib` (collection `coop`) is the client library and `rhombus/coop` holds its tests
-  and Scribble docs, which are its reference; `rhombus/coop-hardened` only depends on the
-  hardened executables' packages. `coop-lib` depends on a package per platform holding the `coop`
-  executable (`coop-<platform>`), which `scripts/racket-binary-package.sh` makes. For
-  development, install local builds as those packages first (`scripts/link-dev-coop.sh
-  build/release/coop build/hardened/coop-hardened`), then the library as linked packages
-  (`raco pkg install --auto --link rhombus/coop-lib rhombus/coop`), and rebuild after edits
-  with `raco setup --pkgs coop coop-lib`.
-- Tests: `scripts/ci/test-rhombus.sh build/<preset>/coop` (or `COOP=<absolute path> raco test
-  rhombus/coop/coop/tests`; `raco test` changes directories). Run them along with the Python suite when touching the protocol;
-  a protocol change means changing the library, its docs, `docs/protocol.md`, and
-  `tests/coop_client.py` together.
+- `rhombus/coop-lib` (collection `coop`; `#lang rhombus/static`, with `private/wire.rhm`,
+  `types.rhm`, and `process.rhm`) is the library, and `rhombus/coop` holds its tests (dynamic
+  Rhombus) and Scribble docs; `rhombus/coop-hardened` only depends on the hardened executables'
+  packages.
+- For development, install local builds as the executables' packages first
+  (`scripts/link-dev-coop.sh build/release/coop build/hardened/coop-hardened`), then the library
+  as linked packages (`raco pkg install --auto --link rhombus/coop-lib rhombus/coop`), and
+  rebuild after edits with `raco setup --pkgs coop coop-lib`.
 - Rhombus code follows the user's Rhombus style, and the docs their Scribble prose style (see
   their global instructions).
 

@@ -1,0 +1,95 @@
+# CI
+
+One workflow, `.github/workflows/ci.yml`, on pushes to `main`, tags `v*`, pull requests, by hand,
+and weekly. It stays thin: the steps live in `scripts/ci/` (and `scripts/build-llvm.sh`), so they
+also run outside of GitHub Actions, e.g., in an `ubuntu:24.04` container to rehearse a Linux job.
+Check the workflow with `actionlint` and the scripts with `shellcheck` (`.shellcheckrc` lets it
+follow `versions.sh`). Only the user can push, so results come back from them; make each round
+trip count. The repository is assumed to be public (free `ubuntu-24.04-arm` runners and larger
+free Linux runners need that).
+
+## Runners and toolchains
+
+- `ubuntu-24.04` (x86_64), `ubuntu-24.04-arm` (aarch64), `macos-15` (aarch64).
+- `scripts/ci/install-toolchain.sh`: on Linux, clang, lld, and LLVM's binutils from apt.llvm.org
+  in major version `CI_CLANG_MAJOR` (in `versions.sh`), with compiler-rt's UBSan runtime, first
+  on `PATH`; on macOS, Xcode's clang and `ld` plus Ninja (Homebrew's `llvm@23` with
+  `-Wl,-lto_library,...` is the fallback if Apple's toolchain causes trouble).
+
+## Jobs
+
+One per (platform, config) for the first three, so 9 of each, for `test`, `release`, and
+`hardened` (CI doesn't build `dev`):
+
+- `llvm` looks up its prefix in the cache, and only on a miss installs the toolchain, builds the
+  prefix, and saves it.
+- `coop` waits for all the `llvm` jobs but runs unless the run was cancelled. It looks up its
+  build in the coop cache; on a miss (and in every scheduled run, so that runner changes don't go
+  unnoticed for long) it restores the prefix, builds with the preset, runs the Python suite with
+  `ctest`, and, for `release` and `hardened`, runs `scripts/ci/check-executable.sh` and
+  `scripts/ci/package.sh`. The checks and the tests both run whenever the build succeeded, so one
+  failure doesn't hide the other's results; packaging and saving to the cache need them all to
+  pass. On a hit it restores the cached build. Either way it uploads the packages.
+  - `check-executable.sh`, on Linux: no `PT_INTERP` or `PT_DYNAMIC`, a `.gnu_debuglink`, and
+    coop's own DWARF in `<exe>.debug`. On macOS: only `/usr/lib` and `/System/Library`
+    libraries, a valid code signature after `strip`, and a `<exe>.dSYM` with the executable's
+    UUID and coop's own DWARF.
+- `rhombus` restores the `coop` job's build from the cache and runs the Rhombus suite with
+  `test-rhombus.sh`, after `install-racket.sh` installs the official Rhombus 1.1 release's
+  "Rhombus + Racket minimal" distribution (Racket 9.3, prebuilt `rhombus-lib`, no docs; on
+  macOS, copied out of the `.dmg` with `hdiutil` and `ditto`). It is pinned with SHA-256s in
+  `install-racket.sh` rather than `versions.sh`, whose hash is in every LLVM cache key. If a
+  `coop` job failed, its `rhombus` job fails too. Nothing builds the Rhombus docs, which would
+  need the full distribution.
+- `packages` (one per platform) restores the `release` and `hardened` builds, makes the Racket
+  packages (`scripts/ci/racket-packages.sh`), installs them into the pinned Rhombus from a local
+  catalog, checks that `coop.Process` finds the bundled executables
+  (`scripts/ci/check-bundled.rhm`), and runs the library's tests against them
+  (`scripts/ci/test-racket-packages.sh`). It uploads the executables' packages from every
+  platform and the source packages from x86_64 Linux.
+- `release` (only for tags) needs all the others and makes a draft GitHub release
+  (`scripts/ci/release.sh`); see [`releasing.md`](releasing.md).
+
+So a change to the Rhombus library alone runs only quick `llvm` and `coop` jobs (lookups, cache
+restores, uploads) before the `rhombus` and `packages` jobs.
+
+Concurrency: one run per ref. A newer run cancels an older one only for pull requests, since
+cancelling a run on `main` would throw away LLVM builds about to be cached.
+
+## Archives
+
+`package.sh` makes `<exe>-<arch>-<os>.tar.xz` (just the executable) and
+`<exe>-<arch>-<os>-debug.tar.xz` (just `<exe>.debug` or `<exe>.dSYM`, so extracting both into
+one directory puts the debug info where debuggers look), with `<arch>` `x86_64` or `aarch64`
+(also on macOS) and `<os>` `linux` or `macos`. Each is uploaded unzipped
+(`actions/upload-artifact` with `archive: false`) as an artifact of its own; 12 per run.
+
+## Caches
+
+- LLVM prefixes (`scripts/ci/llvm-cache.sh`, which the `llvm` and `coop` jobs both call so that
+  they agree on keys and paths): `actions/cache/restore` and `actions/cache/save`, split so that
+  a built prefix is saved even if later steps fail. The key is
+  `llvm-<epoch>-<config>-<os>-<arch>-<toolchain>-<hash>`, where the hash covers
+  `build-llvm.sh`, `make-musl-sysroot.sh`, `versions.sh`, the musl toolchain file, and the UBSan
+  ignore list, so changing any of them rebuilds all nine prefixes (22–48 minutes each on the
+  Linux runners, 51–75 on `macos-15`). The toolchain is clang's major version on Linux (patch
+  releases read each other's bitcode, and apt.llvm.org replaces them), taken from
+  `CI_CLANG_MAJOR` so that jobs compute keys without installing clang, and Apple's full clang
+  build number on macOS. Musl prefixes are cached with the sysroot they were built against, whose
+  Alpine packages aren't pinned.
+- The `llvm` jobs only check that an entry exists (`lookup-only`), except in the weekly run,
+  which downloads every entry so that none goes 7 days without an access (GitHub's eviction
+  rule). The nine entries take ~4 GB of the 10 GB per-repository budget (289–698 MB each on
+  Linux, 328–545 MB on macOS). If eviction or size still bites, store prefixes as release assets
+  or OCI artifacts on GHCR instead.
+- coop builds (`scripts/ci/coop-cache.sh`): the key is
+  `coop-<epoch>-<the LLVM key without its prefix>-<hash>`, where the hash covers everything that
+  goes into coop or decides whether it passes (`src/`, the CMake files, `tests/`, the scripts
+  that check and package it, and the workflow), but not the Rhombus library. An entry holds the
+  executable plus, for `release` and `hardened`, the two archives, so a run that reuses a build
+  can still upload them. That is ~1.2 GB per change to coop across the three platforms. Stale
+  entries are never accessed again, and a job that saves an entry has restored its LLVM prefix
+  first, so least-recently-used eviction should drop stale coop builds before prefixes.
+- Known risk: the `coop` jobs must compute the same key as their platform's `llvm` job. If a
+  runner-image rollout changes Xcode between the two jobs of one run, the macOS `coop` job
+  misses the cache; pin Xcode (`DEVELOPER_DIR`) if that happens.

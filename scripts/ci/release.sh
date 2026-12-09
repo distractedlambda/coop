@@ -2,7 +2,7 @@
 # Creates a draft GitHub release for a tag from the files in <dir> (CI's archives and Racket
 # packages, and the catalog archive that catalog-archive.sh makes of the latter), plus a
 # SHA256SUMS file for them, for a maintainer to check and publish (see
-# RELEASING.md). A tag v<version>-<suffix> makes a prerelease, which the package catalog
+# docs/releasing.md). A tag v<version>-<suffix> makes a prerelease, which the package catalog
 # doesn't see. Needs gh, with a token (GH_TOKEN) that may write the repository's contents.
 #
 # Usage: release.sh <tag> <dir>

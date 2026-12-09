@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     # A tag v<version> makes a draft release, and v<version>-<suffix> a draft prerelease (see
-    # RELEASING.md).
+    # docs/releasing.md).
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -304,7 +304,7 @@ jobs:
   # For a tag v<version> (or v<version>-<suffix>), makes a draft GitHub release (or prerelease) of
   # everything the other jobs uploaded, once they have all passed, plus a local catalog of all the
   # Racket packages as one archive (see scripts/ci/catalog-archive.sh), which it tests the way the
-  # packages jobs test theirs; for the user to check and publish (see RELEASING.md).
+  # packages jobs test theirs; for the user to check and publish (see docs/releasing.md).
   release:
     name: Release
     needs: [coop, rhombus, packages]

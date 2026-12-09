@@ -1,8 +1,9 @@
-# Releasing COOP
+# Releases
 
 A release is a GitHub release with `coop` and `coop-hardened` for each platform and the Rhombus
 library's packages. The Racket package catalog (pkgs.racket-lang.org) serves every one of those
-packages from the *latest* release's assets, so publishing a release updates them all.
+packages from the *latest* release's assets, so publishing a release updates them all. There
+has been no release yet; until the first, the protocol may change freely.
 
 ## Versions
 
@@ -15,12 +16,31 @@ from 1 to 999, without leading zeros or suffixes (`0.2`, `0.2.1`; not `0.2.0`, `
 `rhombus/coop-hardened` each declare it in their `info.rkt`, and require it of the coop packages
 they depend on (the package system only knows lower bounds, but those keep a newer library from
 being installed with older executables). `scripts/set-version.sh <version>` sets it in all of
-those places, and `scripts/ci/check-version.sh` checks that they agree; CI runs the latter.
+those places, and `scripts/ci/check-version.sh` (which CI runs) checks that they agree, and that
+a release's tag is `v<version>`.
 
 The package system decides whether a package has an update by its checksum, not its version;
 the version matters only to those lower bounds. They work only if every release raises it, which
 is why a release's tag must be `v<version>`: tags can't be reused, so a release can't go out with
 the previous release's version by mistake.
+
+## Packages
+
+- `coop-lib` depends, with `#:platform`, on `coop-x86_64-linux`, `coop-aarch64-linux`, and
+  `coop-aarch64-macosx` (platforms as `system-library-subpath` names them), each holding the
+  `release` executable in a collection of the package's name. The optional `coop-hardened`
+  package depends on `coop-hardened-<platform>` the same way.
+- `scripts/racket-binary-package.sh` makes those (deps `base`; a license expression covering
+  coop and the third-party code). They are zip archives (GitHub refuses files over 100 MB in
+  git), and `raco pkg` keeps the executable bit when it unpacks them.
+- Every package, `coop-lib` and `coop` included, is served from
+  `releases/latest/download/<package>.zip`, so a release moves them all together.
+- Because of the platform dependency, a development installation needs local builds installed
+  as those packages before `coop-lib` is linked (`scripts/link-dev-coop.sh`); CI's
+  `test-rhombus.sh` installs `coop-lib` with `--deps force` instead.
+- License notices: `coop -licenses` prints coop's `LICENSE` and the texts in `licenses/` that
+  apply to the build, embedded by CMake, so a bare executable carries the notices that its
+  third-party licenses require of binary copies (see [`licenses/README.md`](../licenses/README.md)).
 
 ## Making a release
 
@@ -34,12 +54,13 @@ the previous release's version by mistake.
      platform, holding the executable), and `coop-lib.zip`, `coop.zip`, and `coop-hardened.zip`,
      each with the `.CHECKSUM` file that the package system reads;
    - `coop-catalog-<name>.tar` (`<name>` is the tag without its `v`), a local catalog of all
-     those packages that works wherever it's unpacked (see its `README.txt`), for trying a
-     release with one download; the job installs from it and runs the library's tests first;
+     those packages with relative sources that works wherever it's unpacked (see its
+     `README.txt`), for trying a release with one download; the job installs from it and runs
+     the library's tests first;
    - `SHA256SUMS`.
 3. Check the draft (e.g., download an archive and run `coop -licenses`, or install the packages
-   from `coop-catalog-<name>.tar`), then publish it. Drafts
-   (and prereleases) are invisible to `releases/latest`, so nothing changes for users before this.
+   from `coop-catalog-<name>.tar`), then publish it. Drafts (and prereleases) are invisible to
+   `releases/latest`, so nothing changes for users before this.
 4. The catalog notices the new assets when it next checks each package's source. Until it has
    checked a package, its recorded checksum is the previous release's, so installing that package
    fails with an "unexpected checksum" error (updates just find nothing new). To shorten that
@@ -51,6 +72,13 @@ A tag `v<version>-<suffix>` (e.g., `v0.2-rc1`; the suffix is letters, digits, do
 makes a draft **prerelease** of the same files instead. The catalog never sees a prerelease,
 even once it is published, so its packages keep the plain `<version>` (which the final
 `v<version>` release then shares) and the version needn't change between candidates.
+
+## The first release
+
+Register the nine packages on pkgs.racket-lang.org, each with the source
+`https://github.com/distractedlambda/coop/releases/latest/download/<package>.zip`: `coop-lib`,
+`coop`, `coop-hardened`, `coop-x86_64-linux`, `coop-aarch64-linux`, `coop-aarch64-macosx`,
+`coop-hardened-x86_64-linux`, `coop-hardened-aarch64-linux`, and `coop-hardened-aarch64-macosx`.
 
 ## Raising the minimum Racket or Rhombus
 
@@ -70,21 +98,13 @@ minimums, and keep them afterwards. Each Rhombus release is built on a Racket re
 (Rhombus 1.0 on Racket 9.2, 1.1 on 9.3), so keying by Racket version works; development builds of
 Racket match no exception and get the latest release.
 
-## The first release
-
-Register the nine packages on pkgs.racket-lang.org, each with the source
-`https://github.com/distractedlambda/coop/releases/latest/download/<package>.zip`: `coop-lib`,
-`coop`, `coop-hardened`, `coop-x86_64-linux`, `coop-aarch64-linux`, `coop-aarch64-macosx`,
-`coop-hardened-x86_64-linux`, `coop-hardened-aarch64-linux`, and `coop-hardened-aarch64-macosx`.
-
 ## Testing before publishing
 
-- Every CI run builds the packages (`scripts/ci/racket-packages.sh`), installs them into the
-  pinned Rhombus release from a local catalog, checks that `coop.Process` finds the bundled
-  executables, and runs the library's tests against them (`scripts/ci/test-racket-packages.sh`).
-- `racket-packages.sh --catalog <dir>` writes such a catalog anywhere, for trying packages by
-  hand with `raco pkg install --catalog file://<dir>/ coop-lib` (use a scratch `PLTUSERHOME`).
-- A draft's `coop-catalog-<name>.tar` is the same for every platform at once:
+- Every CI run builds and tests the packages (the `packages` jobs; see [`ci.md`](ci.md)).
+- `scripts/ci/racket-packages.sh --catalog <dir>` writes such a catalog anywhere, for trying
+  packages by hand with `raco pkg install --catalog file://<dir>/ coop-lib` (use a scratch
+  `PLTUSERHOME`).
+- A draft's `coop-catalog-<name>.tar` does the same for every platform at once:
   `raco pkg install --catalog "file://$PWD/" --auto coop-lib` in the unpacked directory.
   `scripts/ci/catalog-archive.sh <tag> <dir>` makes one from a directory of packages (e.g.,
   this machine's, from `racket-packages.sh`, for trying them elsewhere).
@@ -94,11 +114,3 @@ Register the nine packages on pkgs.racket-lang.org, each with the source
   release's directory stands in for GitHub. (The catalog's URL must end in `/`.)
 - A prerelease tag (e.g., `v<version>-test`, with the current version) exercises the `release`
   job without changing the version; delete the draft and the tag afterwards.
-
-## Development installations
-
-A development installation with `rhombus/coop-lib` linked depends on the executables' packages
-too: `scripts/link-dev-coop.sh build/release/coop build/hardened/coop-hardened` installs local
-builds as those packages (linked, holding symbolic links), so `raco setup` finds the
-dependencies, and `coop.Process` uses those builds when `COOP` isn't set. Run it before linking
-`rhombus/coop-lib`.
