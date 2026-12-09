@@ -32,6 +32,9 @@ reasons and measurements behind decisions. No session logs or history.
   <name>`, with output in `build/<name>/`. All but `dev` need an LLVM prefix in `.llvm/<name>`
   from `scripts/build-llvm.sh --config <name>`, which takes 6–10 minutes on 8 cores; run it in
   the background. Everything under `.llvm/` is generated and ignored by git.
+- `release-macos` and `hardened-macos` cross-compile for AArch64 macOS on Linux, against
+  `.llvm/<config>-macos` from `build-llvm.sh --config <config> --os macos` (see
+  `docs/building.md`). Their executables can't run here; CI's `macos` job tests them.
 - Every coop-specific entry in `cmake/ubsan-ignorelist.txt` must say why it exists.
 - When the pinned versions in `scripts/versions.sh` change, update `licenses/` (see
   `licenses/README.md`).

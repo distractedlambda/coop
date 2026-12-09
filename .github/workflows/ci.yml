@@ -19,24 +19,43 @@ on:
 permissions:
   contents: read
 
+# A newer run of a pull request cancels the older one. Other runs neither wait for nor cancel each
+# other: cancelling a run on main would throw away LLVM builds that are about to be cached, and
+# waiting would hold up every run behind one whose macOS job is still waiting for a runner.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  # Cancelling a run on main would throw away LLVM builds that are about to be cached.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   # Builds the LLVM prefix of each build configuration on each platform, unless it's cached.
   # Prefixes take 30-90 minutes to build on hosted runners, so a run only builds the ones whose
   # inputs changed (see scripts/ci/llvm-cache.sh).
   llvm:
-    name: LLVM (${{ matrix.config }}, ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: LLVM (${{ matrix.config }}, ${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+      matrix: &builds
+        platform: [x86_64-linux, aarch64-linux, aarch64-macos]
         config: [test, release, hardened]
+        # The test build needs UBSan's runtime, which the SDK for cross-compiling to macOS lacks.
+        exclude:
+          - platform: aarch64-macos
+            config: test
+        # macOS executables are cross-compiled on Linux (see scripts/make-macos-sdk.sh), since
+        # GitHub's macOS runners are too often unavailable; the macos job tests them.
+        include:
+          - platform: x86_64-linux
+            runner: ubuntu-24.04
+            os: linux
+          - platform: aarch64-linux
+            runner: ubuntu-24.04-arm
+            os: linux
+          - platform: aarch64-macos
+            runner: ubuntu-24.04
+            os: macos
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,7 +63,7 @@ jobs:
 
       - name: Compute the cache key
         id: cache
-        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
+        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }} --os ${{ matrix.os }}
 
       - name: Look up the cached prefix
         id: restore
@@ -62,7 +81,7 @@ jobs:
 
       - name: Build the prefix
         if: steps.restore.outputs.cache-hit != 'true'
-        run: scripts/build-llvm.sh --config ${{ matrix.config }}
+        run: scripts/build-llvm.sh --config ${{ matrix.config }} --os ${{ matrix.os }}
 
       # Saved even if a later step fails, but only after a successful build.
       - name: Save the prefix
@@ -78,25 +97,25 @@ jobs:
           df -h .
           du -sh .llvm/* 2>/dev/null || true
 
-  # Builds coop against each cached LLVM prefix and runs its own tests; release and hardened
-  # builds are also checked (static linking, split debug info) and packaged. A build that passes
-  # is cached (see scripts/ci/coop-cache.sh), and later runs whose changes don't touch it (e.g.,
-  # ones only to the Rhombus library) reuse it instead. Either way, the packages are uploaded.
+  # Builds coop against each cached LLVM prefix and runs its own tests (except for macOS builds,
+  # which the macos job tests); release and hardened builds are also checked (static linking,
+  # split debug info, code signatures) and packaged. A build that passes is cached (see
+  # scripts/ci/coop-cache.sh), and later runs whose changes don't touch it (e.g., ones only to the
+  # Rhombus library) reuse it instead. Either way, the packages are uploaded.
   coop:
-    name: coop (${{ matrix.config }}, ${{ matrix.os }})
+    name: coop (${{ matrix.config }}, ${{ matrix.platform }})
     needs: llvm
     # Every job only needs its own prefix, so a failed LLVM job elsewhere shouldn't stop it (a
     # missing prefix fails the restore step).
     if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
-        config: [test, release, hardened]
+      matrix: *builds
     env:
       EXE: ${{ matrix.config == 'hardened' && 'coop-hardened' || 'coop' }}
+      PRESET: ${{ matrix.os == 'macos' && format('{0}-macos', matrix.config) || matrix.config }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,7 +123,7 @@ jobs:
 
       - name: Compute the cache key
         id: coop-cache
-        run: scripts/ci/coop-cache.sh --config ${{ matrix.config }}
+        run: scripts/ci/coop-cache.sh --config ${{ matrix.config }} --os ${{ matrix.os }}
 
       - name: Look up the cached build
         id: lookup
@@ -137,7 +156,7 @@ jobs:
       - name: Compute the LLVM prefix's cache key
         id: llvm-cache
         if: steps.plan.outputs.build == 'true'
-        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }}
+        run: scripts/ci/llvm-cache.sh --config ${{ matrix.config }} --os ${{ matrix.os }}
 
       - name: Restore the LLVM prefix
         if: steps.plan.outputs.build == 'true'
@@ -151,18 +170,18 @@ jobs:
         id: build
         if: steps.plan.outputs.build == 'true'
         run: |
-          cmake --preset ${{ matrix.config }}
-          cmake --build --preset ${{ matrix.config }}
+          cmake --preset "$PRESET"
+          cmake --build --preset "$PRESET"
 
       # The checks and the tests run whenever coop built, so that one failing doesn't hide what
       # the other would find.
       - name: Check the executable
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.config != 'test' }}
-        run: scripts/ci/check-executable.sh "build/${{ matrix.config }}/$EXE"
+        run: scripts/ci/check-executable.sh "build/$PRESET/$EXE"
 
       - name: Run the tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: ctest --test-dir build/${{ matrix.config }} --output-on-failure
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'linux' }}
+        run: ctest --test-dir "build/$PRESET" --output-on-failure
 
       # With a cached build, this only finds the cached archives.
       - name: Package the executable
@@ -170,7 +189,7 @@ jobs:
         if: matrix.config != 'test'
         env:
           CACHED: ${{ steps.plan.outputs.build != 'true' && 'yes' || '' }}
-        run: scripts/ci/package.sh ${CACHED:+--existing} "build/${{ matrix.config }}/$EXE" dist
+        run: scripts/ci/package.sh ${CACHED:+--existing} "build/$PRESET/$EXE" dist
 
       - name: Save the build
         if: steps.build.outcome == 'success' && steps.lookup.outputs.cache-hit != 'true'
@@ -196,19 +215,25 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  # Runs the Rhombus library's tests against each of the coop jobs' builds, from the cache.
+  # Runs the Rhombus library's tests against each of the coop jobs' Linux builds, from the cache
+  # (the macos job tests the macOS builds).
   rhombus:
-    name: Rhombus (${{ matrix.config }}, ${{ matrix.os }})
+    name: Rhombus (${{ matrix.config }}, ${{ matrix.platform }})
     needs: coop
     # As for the coop jobs: a missing build fails the restore step.
     if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        platform: [x86_64-linux, aarch64-linux]
         config: [test, release, hardened]
+        include:
+          - platform: x86_64-linux
+            runner: ubuntu-24.04
+          - platform: aarch64-linux
+            runner: ubuntu-24.04-arm
     env:
       EXE: ${{ matrix.config == 'hardened' && 'coop-hardened' || 'coop' }}
     steps:
@@ -218,7 +243,7 @@ jobs:
 
       - name: Compute coop's cache key
         id: cache
-        run: scripts/ci/coop-cache.sh --config ${{ matrix.config }}
+        run: scripts/ci/coop-cache.sh --config ${{ matrix.config }} --os linux
 
       - name: Restore coop's build
         uses: actions/cache/restore@v6
@@ -235,19 +260,33 @@ jobs:
 
   # Makes the Rhombus library's packages (see scripts/ci/racket-packages.sh) from the coop jobs'
   # release and hardened builds, installs them into an official Rhombus release from a local
-  # catalog, and runs the library's tests against the executables they bundle; then uploads them
-  # for the release job (the source packages from one platform only).
+  # catalog, and runs the library's tests against the executables they bundle (on Linux; the
+  # macos job tests the macOS packages); then uploads them for the release job (the source
+  # packages from one platform only).
   packages:
-    name: Racket packages (${{ matrix.os }})
+    name: Racket packages (${{ matrix.platform }})
     needs: coop
     # As for the rhombus jobs: a missing build fails a restore step.
     if: ${{ !cancelled() }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        platform: [x86_64-linux, aarch64-linux, aarch64-macos]
+        include:
+          - platform: x86_64-linux
+            runner: ubuntu-24.04
+            os: linux
+          - platform: aarch64-linux
+            runner: ubuntu-24.04-arm
+            os: linux
+          - platform: aarch64-macos
+            runner: ubuntu-24.04
+            os: macos
+    env:
+      # Of the presets' build directories.
+      SUFFIX: ${{ matrix.os == 'macos' && '-macos' || '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -255,11 +294,11 @@ jobs:
 
       - name: Compute the release build's cache key
         id: release-cache
-        run: scripts/ci/coop-cache.sh --config release
+        run: scripts/ci/coop-cache.sh --config release --os ${{ matrix.os }}
 
       - name: Compute the hardened build's cache key
         id: hardened-cache
-        run: scripts/ci/coop-cache.sh --config hardened
+        run: scripts/ci/coop-cache.sh --config hardened --os ${{ matrix.os }}
 
       - name: Restore the release build
         uses: actions/cache/restore@v6
@@ -281,25 +320,130 @@ jobs:
       - name: Make the packages
         run: >-
           scripts/ci/racket-packages.sh --sources racket-sources --catalog "$RUNNER_TEMP/catalog"
-          racket-packages build/release/coop build/hardened/coop-hardened
+          racket-packages "build/release$SUFFIX/coop" "build/hardened$SUFFIX/coop-hardened"
 
       - name: Test the packages
+        if: matrix.os == 'linux'
         run: scripts/ci/test-racket-packages.sh "file://$RUNNER_TEMP/catalog"
 
       - name: Upload the executables' packages
         uses: actions/upload-artifact@v7
         with:
-          name: racket-packages-${{ matrix.os }}
+          name: racket-packages-${{ matrix.platform }}
           path: racket-packages/
           if-no-files-found: error
 
       - name: Upload the source packages
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.platform == 'x86_64-linux'
         uses: actions/upload-artifact@v7
         with:
           name: racket-sources
           path: racket-sources/
           if-no-files-found: error
+
+  # Tests the macOS executables, which the coop jobs cross-compile but can't run, and their Racket
+  # packages, on macOS: the checks that need Apple's tools, coop's own tests, the library's tests
+  # against each executable, and the packages' tests. GitHub's macOS runners are often
+  # unavailable, so nothing waits for this job (including the release job; see
+  # docs/releasing.md), and it is the only one on macOS, so that it needs only one runner.
+  macos:
+    name: macOS tests
+    needs: [coop, packages]
+    # As for the rhombus jobs: missing builds or packages fail a download step.
+    if: ${{ !cancelled() }}
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the executables
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coop*-aarch64-macos*.tar.xz
+          path: dist
+          merge-multiple: true
+
+      # Where the coop jobs built them.
+      - name: Unpack the executables
+        id: unpack
+        run: |
+          for config in release hardened; do
+            exe=coop
+            [[ "$config" == release ]] || exe=coop-hardened
+            mkdir -p "build/$config-macos"
+            for archive in "$exe-aarch64-macos.tar.xz" "$exe-aarch64-macos-debug.tar.xz"; do
+              tar -xf "dist/$archive" -C "build/$config-macos"
+            done
+          done
+          ls -l build/*-macos
+          python3 --version
+
+      # Every check and test runs whenever what it needs is there, so that one failing doesn't
+      # hide what the others would find.
+      - name: Check coop
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: scripts/ci/check-executable.sh build/release-macos/coop
+
+      - name: Check coop-hardened
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: scripts/ci/check-executable.sh build/hardened-macos/coop-hardened
+
+      - name: Run the tests (coop)
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        env:
+          COOP: ${{ github.workspace }}/build/release-macos/coop
+        run: python3 -m unittest discover --start-directory tests --verbose
+
+      - name: Run the tests (coop-hardened)
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        env:
+          COOP: ${{ github.workspace }}/build/hardened-macos/coop-hardened
+        run: python3 -m unittest discover --start-directory tests --verbose
+
+      - name: Download the executables' packages
+        id: packages
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v8
+        with:
+          name: racket-packages-aarch64-macos
+          path: racket-packages
+
+      - name: Download the source packages
+        id: sources
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@v8
+        with:
+          name: racket-sources
+          path: racket-sources
+
+      - name: Install Racket and Rhombus
+        id: racket
+        if: ${{ !cancelled() }}
+        run: scripts/ci/install-racket.sh "$RUNNER_TEMP/racket"
+
+      # This installs the library from the packages, which the Rhombus tests then use as well.
+      - name: Test the packages
+        if: >-
+          ${{ !cancelled() && steps.racket.outcome == 'success'
+          && steps.packages.outcome == 'success' && steps.sources.outcome == 'success' }}
+        run: |
+          scripts/ci/write-catalog.sh "$RUNNER_TEMP/catalog" racket-packages/*.zip \
+            racket-sources/*.zip
+          scripts/ci/test-racket-packages.sh "file://$RUNNER_TEMP/catalog/"
+
+      - name: Run the Rhombus tests (coop)
+        if: >-
+          ${{ !cancelled() && steps.racket.outcome == 'success'
+          && steps.unpack.outcome == 'success' }}
+        run: scripts/ci/test-rhombus.sh build/release-macos/coop
+
+      - name: Run the Rhombus tests (coop-hardened)
+        if: >-
+          ${{ !cancelled() && steps.racket.outcome == 'success'
+          && steps.unpack.outcome == 'success' }}
+        run: scripts/ci/test-rhombus.sh build/hardened-macos/coop-hardened
 
   # For a tag v<version> (or v<version>-<suffix>), makes a draft GitHub release (or prerelease) of
   # everything the other jobs uploaded, once they have all passed, plus a local catalog of all the

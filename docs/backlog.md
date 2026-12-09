@@ -8,13 +8,11 @@ exists), and add ideas as they come up.
 - The user pushes and reports on CI since its last reported run: the cached coop builds and the
   `rhombus` jobs, license notices, the Racket packages and their `packages` jobs, draft releases
   with the catalog archive, checkout credentials, and the checks policy (also for relocation and
-  code models).
+  code models); and the macOS builds cross-compiled on Linux, with their `macos` job (nothing
+  cross-built has run on macOS yet).
 - The user pushes a prerelease tag (`v<version>-test`) to try the `release` job.
 - The first release, and registering the packages in the catalog (see
   [`releasing.md`](releasing.md)).
-- With the next change to `scripts/build-llvm.sh` (which is in every LLVM cache key, so even a
-  comment rebuilds all nine prefixes), point its comment on full LTO at `docs/building.md`
-  instead of the removed `PLAN.md`.
 
 ## Ideas
 
@@ -30,7 +28,9 @@ exists), and add ideas as they come up.
 - Bitcode and IR utilities: disassemble bitcode to text, strip debug info.
 - Find out why `release` is ~12% slower than Fedora's `libLLVM` on the benchmark; consider PGO
   for the release LLVM builds, trained on a representative workload.
-- More hosts (x86-64 macOS, Windows).
+- More hosts (x86-64 macOS, Windows). For x86-64 macOS, the cross build mostly needs the
+  architecture made a parameter of `cmake/macos-toolchain.cmake` and of the SDK's libc++ (Zig's
+  `libSystem.tbd` covers x86-64 too), plus a `macos-15-intel` runner for its tests.
 - Structured pipelines, if text proves too limiting. LLVM has no data-level pass registry besides
   the text grammar, and its presets (`default<O2>`, ...) overwrite the vectorization tuning
   options from the level, so the alternative would be a preset (kind, level, tuning options)

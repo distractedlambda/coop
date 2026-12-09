@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Makes the Rhombus library's packages as zip archives, each with the .CHECKSUM file that the
-# package system expects next to an archive: in <out-dir>, the packages of this platform's
-# executables,
+# package system expects next to an archive: in <out-dir>, the packages of the given executables
+# (which must be for the same platform, though not necessarily this machine's),
 #
 #   coop-<platform>.zip            coop (see racket-binary-package.sh)
 #   coop-hardened-<platform>.zip   coop-hardened
 #
-# where <platform> is this machine's, as the package system names it; and with --sources <dir>,
+# where <platform> is the executables', as the package system names it; and with --sources <dir>,
 # in <dir>, the source packages of rhombus/coop-lib, rhombus/coop, and rhombus/coop-hardened
 # (coop-lib.zip, coop.zip, coop-hardened.zip; files that git doesn't track are left out). With
 # --catalog <dir>, it also writes a catalog in <dir> for all of them (write-catalog.sh), for

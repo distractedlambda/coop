@@ -6,7 +6,9 @@
 # `rhombus` jobs test the Rhombus library against it. The output goes to $GITHUB_OUTPUT (as the
 # outputs `key` and `paths`), or to stdout outside of GitHub Actions.
 #
-# Usage: coop-cache.sh --config test|release|hardened
+# Usage: coop-cache.sh --config test|release|hardened [--os linux|macos]
+#
+# --os is as for llvm-cache.sh; a cross build for macOS is the <config>-macos preset's.
 #
 # The key covers everything that goes into a build or decides whether it passes: the LLVM prefix's
 # cache key (which covers the platform and the toolchain), coop's sources and build files, the
@@ -22,10 +24,12 @@ repo_dir=$(cd "$script_dir/../.." && pwd)
 epoch=1
 
 config=
+target_os=
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) config=$2; shift 2 ;;
-    -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --os) target_os=$2; shift 2 ;;
+    -h|--help) sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -34,7 +38,9 @@ case "$config" in
   *) echo "--config must be test, release, or hardened" >&2; exit 1 ;;
 esac
 
-llvm_key=$(GITHUB_OUTPUT='' "$script_dir/llvm-cache.sh" --config "$config" | sed -n 's/^key=//p')
+llvm_key=$(
+  GITHUB_OUTPUT='' "$script_dir/llvm-cache.sh" --config "$config" ${target_os:+--os "$target_os"} |
+    sed -n 's/^key=//p')
 [[ -n "$llvm_key" ]] || { echo "llvm-cache.sh printed no key" >&2; exit 1; }
 
 inputs=(
@@ -44,7 +50,9 @@ inputs=(
   licenses
   src
   tests
+  scripts/exe-platform.sh
   scripts/ci/check-executable.sh
+  scripts/ci/check-macho-signature.py
   scripts/ci/coop-cache.sh
   scripts/ci/install-toolchain.sh
   scripts/ci/llvm-cache.sh
@@ -58,7 +66,9 @@ hash=$(
 
 exe=coop
 [[ "$config" != hardened ]] || exe=coop-hardened
-paths=("build/$config/$exe")
+preset=$config
+[[ "$(uname -s)-$target_os" != Linux-macos ]] || preset=$config-macos
+paths=("build/$preset/$exe")
 [[ "$config" == test ]] || paths+=(dist)
 
 {

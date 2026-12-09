@@ -47,7 +47,7 @@ the previous release's version by mistake.
 1. Set the new version with `scripts/set-version.sh <version>`. If the library now needs a
    newer Racket or Rhombus, see [below](#raising-the-minimum-racket-or-rhombus) first.
 2. Commit, tag the commit `v<version>`, and push both. On the tag, CI runs as usual, and when
-   every job has passed, its `release` job creates a **draft** release with:
+   every job but the macOS tests has passed, its `release` job creates a **draft** release with:
    - `coop-<arch>-<os>.tar.xz` and `coop-hardened-<arch>-<os>.tar.xz`, each holding just the
      executable, and their `-debug.tar.xz` counterparts (12 archives);
    - the Racket packages `coop-<platform>.zip` and `coop-hardened-<platform>.zip` (one per
@@ -58,8 +58,11 @@ the previous release's version by mistake.
      `README.txt`), for trying a release with one download; the job installs from it and runs
      the library's tests first;
    - `SHA256SUMS`.
-3. Check the draft (e.g., download an archive and run `coop -licenses`, or install the packages
-   from `coop-catalog-<name>.tar`), then publish it. Drafts (and prereleases) are invisible to
+3. Check that the run's `macos` job passed: the `release` job doesn't wait for it, since
+   GitHub's macOS runners are often unavailable (see [`ci.md`](ci.md)), so the draft's macOS
+   files may not have run anywhere yet. If the job never got a runner, re-run it. Check the draft
+   too (e.g., download an archive and run `coop -licenses`, or install the packages from
+   `coop-catalog-<name>.tar`), then publish it. Drafts (and prereleases) are invisible to
    `releases/latest`, so nothing changes for users before this.
 4. The catalog notices the new assets when it next checks each package's source. Until it has
    checked a package, its recorded checksum is the previous release's, so installing that package
@@ -100,7 +103,8 @@ Racket match no exception and get the latest release.
 
 ## Testing before publishing
 
-- Every CI run builds and tests the packages (the `packages` jobs; see [`ci.md`](ci.md)).
+- Every CI run builds and tests the packages (the `packages` jobs, and the `macos` job for
+  macOS's; see [`ci.md`](ci.md)).
 - `scripts/ci/racket-packages.sh --catalog <dir>` writes such a catalog anywhere, for trying
   packages by hand with `raco pkg install --catalog file://<dir>/ coop-lib` (use a scratch
   `PLTUSERHOME`).

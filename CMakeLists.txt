@@ -20,6 +20,12 @@ if(COOP_MUSL_TRIPLE)
 else()
   set(coop_musl OFF)
 endif()
+# Set by cmake/macos-toolchain.cmake, whose SDK has LLVM's libc++ as a static library.
+if(COOP_MACOS_TRIPLE)
+  set(coop_static_libcxx ON)
+else()
+  set(coop_static_libcxx OFF)
+endif()
 
 set(COOP_LLVM_PREFIX "" CACHE PATH
   "LLVM install prefix made by scripts/build-llvm.sh (empty: find any LLVM 23 the usual way)")
@@ -134,6 +140,10 @@ set(coop_notices
 if(coop_musl)
   list(APPEND coop_notices "musl, the C library|${CMAKE_CURRENT_SOURCE_DIR}/licenses/musl.txt")
 endif()
+if(coop_static_libcxx)
+  list(APPEND coop_notices
+    "libc++ and libc++abi, LLVM's C++ standard library|${CMAKE_CURRENT_SOURCE_DIR}/licenses/libcxx.txt")
+endif()
 if(COOP_MIMALLOC)
   list(APPEND coop_notices
     "mimalloc, the memory allocator|${CMAKE_CURRENT_SOURCE_DIR}/licenses/mimalloc.txt")
@@ -210,10 +220,15 @@ endif()
 
 if(COOP_SPLIT_DEBUG_INFO)
   if(APPLE)
+    # Xcode's, or LLVM's (from cmake/macos-toolchain.cmake). Both strips keep the linker's ad-hoc
+    # code signature valid.
     find_program(DSYMUTIL dsymutil REQUIRED)
+    if(NOT CMAKE_STRIP)
+      message(FATAL_ERROR "No strip for splitting coop's debug info")
+    endif()
     add_custom_command(TARGET coop POST_BUILD
       COMMAND "${DSYMUTIL}" "$<TARGET_FILE:coop>" -o "$<TARGET_FILE:coop>.dSYM"
-      COMMAND strip -S "$<TARGET_FILE:coop>"
+      COMMAND "${CMAKE_STRIP}" -S "$<TARGET_FILE:coop>"
       COMMENT "Splitting coop's debug info into coop.dSYM"
       VERBATIM)
   else()

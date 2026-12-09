@@ -23,7 +23,9 @@
   that resident memory doesn't grow after warming up (peak memory, on Linux, for the large
   requests, since mimalloc returns freed memory lazily). About 4 s on `release`, 9 s on `test`.
 - The suite runs against `test`, `release`, and `hardened`: `release` covers musl and mimalloc,
-  which the glibc `test` build doesn't.
+  which the glibc `test` build doesn't. For macOS, CI runs it against the cross-built `release`
+  and `hardened` only, in the `macos` job (see [`ci.md`](ci.md)), since a cross build can't run
+  where it's built.
 
 ## The Rhombus suite (`rhombus/coop/coop/tests`)
 

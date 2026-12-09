@@ -4,9 +4,10 @@
 #   <name>-<arch>-<os>.tar.xz         <name>
 #   <name>-<arch>-<os>-debug.tar.xz   <name>.debug (Linux) or <name>.dSYM (macOS)
 #
-# where <name> is the executable's file name (coop or coop-hardened), <arch> is x86_64 or aarch64,
-# and <os> is linux or macos. Extracting both into the same directory puts the debug info where
-# debuggers look for it. Run check-executable.sh first.
+# where <name> is the executable's file name (coop or coop-hardened), and <arch>-<os> its platform
+# (exe-platform.sh): <arch> is x86_64 or aarch64, and <os> is linux or macos. Extracting both into
+# the same directory puts the debug info where debuggers look for it. Run check-executable.sh
+# first.
 #
 # On GitHub Actions, it sets the step outputs `archive` and `debug-archive` to their paths. With
 # --existing, it only does that, for archives it made earlier (e.g., restored from a cache).
@@ -24,14 +25,12 @@ exe=${1:?$usage}
 out_dir=${2:?$usage}
 
 name=$(basename "$exe")
-case "$(uname -s)" in
-  Linux) os=linux; debug=$exe.debug ;;
-  Darwin) os=macos; debug=$exe.dSYM ;;
-  *) echo "unsupported OS: $(uname -s)" >&2; exit 1 ;;
+platform=$("$(dirname "${BASH_SOURCE[0]}")/../exe-platform.sh" "$exe")
+case "$platform" in
+  *-linux) debug=$exe.debug ;;
+  *-macos) debug=$exe.dSYM ;;
 esac
-arch=$(uname -m)
-[[ "$arch" != arm64 ]] || arch=aarch64
-base=$name-$arch-$os
+base=$name-$platform
 
 mkdir -p "$out_dir"
 out_dir=$(cd "$out_dir" && pwd)

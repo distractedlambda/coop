@@ -72,6 +72,24 @@
         "COOP_SANITIZE": "undefined-trap",
         "COOP_OUTPUT_NAME": "coop-hardened"
       }
+    },
+    {
+      "name": "release-macos",
+      "inherits": "release",
+      "displayName": "release-macos: release for AArch64 macOS, cross-compiled on Linux",
+      "toolchainFile": "${sourceDir}/cmake/macos-toolchain.cmake",
+      "cacheVariables": {
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/release-macos"
+      }
+    },
+    {
+      "name": "hardened-macos",
+      "inherits": "hardened",
+      "displayName": "hardened-macos: hardened for AArch64 macOS, cross-compiled on Linux",
+      "toolchainFile": "${sourceDir}/cmake/macos-toolchain.cmake",
+      "cacheVariables": {
+        "COOP_LLVM_PREFIX": "${sourceDir}/.llvm/hardened-macos"
+      }
     }
   ],
   "buildPresets": [
@@ -79,6 +97,8 @@
     { "name": "test", "configurePreset": "test" },
     { "name": "fuzz", "configurePreset": "fuzz", "targets": ["coop-fuzz"] },
     { "name": "release", "configurePreset": "release" },
-    { "name": "hardened", "configurePreset": "hardened" }
+    { "name": "hardened", "configurePreset": "hardened" },
+    { "name": "release-macos", "configurePreset": "release-macos" },
+    { "name": "hardened-macos", "configurePreset": "hardened-macos" }
   ]
 }

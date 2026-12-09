@@ -1,15 +1,17 @@
 # Builds
 
 Four build configurations, each a CMake preset (`CMakePresets.json`) paired with an LLVM install
-prefix; `fuzz` is a fifth preset, `test` plus the fuzzer (see [`fuzz/README.md`](../fuzz/README.md)).
+prefix; `fuzz` is a fifth preset, `test` plus the fuzzer (see [`fuzz/README.md`](../fuzz/README.md)),
+and `release-macos` and `hardened-macos` are `release` and `hardened` cross-compiled on Linux for
+AArch64 macOS (see [below](#cross-compiling-for-macos)).
 `scripts/build-llvm.sh --config <name>` builds a prefix (default `.llvm/<name>`, where the presets
 look; `--prefix` and `-DCOOP_LLVM_PREFIX=` put it elsewhere): it downloads the pinned LLVM source
 release (SHA-256 checked) and installs only libraries, headers, and CMake exports. CI and local
 development use the same script. `--libc glibc` makes glibc variants of `release` and `hardened`
 (`.llvm/<name>-glibc`) for comparisons; no preset uses them.
 
-Pinned versions (LLVM 23.1.6, mimalloc, the Alpine sysroot, and CI's clang) live in
-`scripts/versions.sh`. Any LLVM 23.1.x works for `dev`.
+Pinned versions (LLVM 23.1.6, mimalloc, the Alpine sysroot, Zig for the macOS SDK, and CI's
+clang) live in `scripts/versions.sh`. Any LLVM 23.1.x works for `dev`.
 
 | | `dev` | `test` | `release` | `hardened` |
 |---|---|---|---|---|
@@ -19,7 +21,7 @@ Pinned versions (LLVM 23.1.6, mimalloc, the Alpine sysroot, and CI's clang) live
 | UBSan | off | full, `-fno-sanitize-recover=all`, LLVM + coop | off | `-fsanitize-trap=undefined`, LLVM + coop |
 | Optimization | `-O2 -g` coop | `-O2`, line tables for LLVM, `-g` coop | `-O2`, line tables for LLVM, `-g` coop | same as `release` |
 | LTO | no | no | ThinLTO of LLVM + coop | same as `release` |
-| Linking | dynamic is fine | static LLVM | static LLVM; on Linux, fully static against musl | same as `release` |
+| Linking | dynamic is fine | static LLVM | static LLVM; on Linux, fully static against musl; cross-built for macOS, static libc++ | same as `release` |
 | libc (Linux) | host's | glibc | musl, with mimalloc as the allocator | same as `release` |
 | Debug info | inline | inline | split into a separate file | same as `release` |
 
@@ -52,6 +54,11 @@ switch between them freely.
   and coop links with `COOP_LTO=thin`. On Linux that needs clang, lld, `llvm-ar`, and
   `llvm-ranlib` that can read LLVM 23 bitcode.
 - macOS builds set `MACOSX_DEPLOYMENT_TARGET` (default 13.0) for LLVM and coop alike.
+- Cross builds for macOS set `LLVM_HOST_TRIPLE` and `LLVM_DEFAULT_TARGET_TRIPLE` to
+  `arm64-apple-darwin` (a native build gets `arm64-apple-darwin<kernel version>` from
+  `config.guess`, but at run time LLVM replaces the version with the running kernel's either
+  way), and build tablegen for the host with the same clang
+  (`CROSS_TOOLCHAIN_FLAGS_NATIVE`).
 
 ## Why ThinLTO and `-O2`
 
@@ -107,6 +114,44 @@ library, and libc all linked in), so they run on any distribution with no libc v
 - After a large request, mimalloc keeps freed memory for a while: a `coop` that handled a
   24 MiB module stays at ~230 MB resident (134 MB with `MIMALLOC_PURGE_DELAY=0`, 137 MB for
   glibc's `test`) until later requests reuse it. That is bounded, so it is left alone.
+
+## Cross-compiling for macOS
+
+`build-llvm.sh --os macos --config release|hardened` on Linux builds `.llvm/<config>-macos`, and
+the `release-macos` and `hardened-macos` presets build coop against it, in
+`build/<config>-macos/`; CI makes its macOS executables this way, since GitHub's macOS runners
+are too often unavailable. A Mac still builds natively with the plain presets and Xcode's
+toolchain. There is no `test` cross build: it needs UBSan's runtime, which the SDK doesn't have.
+
+- Toolchain (`cmake/macos-toolchain.cmake`): the host's clang 23 with
+  `--target=arm64-apple-macos<deployment target>`, lld as `ld64.lld` (which does ThinLTO and
+  `-object_path_lto`, and signs ad hoc, as AArch64 macOS requires), and LLVM's `llvm-ar`,
+  `llvm-libtool-darwin`, `llvm-install-name-tool`, `llvm-strip`, and `dsymutil` in place of
+  Xcode's. `CMAKE_SYSTEM_NAME` is `Darwin`, so CMake and LLVM know it's a cross build.
+- SDK (`.llvm/macos-sdk`, made on demand by `scripts/make-macos-sdk.sh`): Apple's SDK may only
+  be used on Apple hardware, so it has Zig's copies of the macOS SDK's C headers and its stub of
+  `libSystem` (a `.tbd`, the text description of a library's exports that linkers accept in
+  place of the library), from the Zig release pinned in `versions.sh`. Next to that stub go the
+  other names Apple's SDK gives `libSystem` (`libc`, `libm`, `libpthread`, ...), since LLVM's
+  CMake looks for `pthread_create` in `-lpthread` and `-lc` and, failing that, builds an
+  `RWMutex` that doesn't compile; and an `SDKSettings.json` naming the SDK version of Zig's
+  headers (macOS 27.0 for Zig 0.17.1), which clang wants and records in `LC_BUILD_VERSION`.
+- Zig's files have no C++ library, so `make-macos-sdk.sh` builds libc++ and libc++abi from the
+  pinned LLVM release, for the deployment target, into one static `usr/lib/libc++.a` (with the
+  headers in `usr/include/c++/v1`), as Zig itself does. They unwind with the system's libunwind,
+  part of `libSystem`. So the cross-built executables link only `libSystem`, where a native
+  build also links Apple's `libc++.1.dylib`, and `coop -licenses` includes libc++'s license.
+- Clang compiles `__builtin_available` checks into calls to compiler-rt's
+  `__isPlatformVersionAtLeast`, which the SDK lacks, but the two in LLVM ask for macOS 10.12 and
+  10.14, which the deployment target already implies, so clang folds them away.
+- `llvm-strip -S` keeps the signature valid by recomputing it, as Apple's `strip` does;
+  `check-executable.sh` verifies it on Linux with `scripts/ci/check-macho-signature.py`, and CI's
+  `macos` job with `codesign`.
+- On the 8-core AArch64 Linux VM, the SDK's libc++ builds in ~6 s; the `release-macos` prefix in
+  5.5 minutes (838 MB; `hardened-macos`, 1.4 GB, took 11.5 minutes while sharing the machine);
+  and coop's ThinLTO links take ~2.5–3 minutes and 3.6 GB (`release`) and 5.0 GB
+  (`hardened`). The stripped executables are 125 MB and 156 MB, and the dSYMs ~280 MB (as is
+  Linux's `coop.debug` before compression).
 
 ## Benchmarks
 

@@ -3,43 +3,54 @@
 # and CMake package files only); for musl builds, the prefix also gets mimalloc.
 #
 # Usage: build-llvm.sh --config test|release|hardened [options]
-#   --prefix DIR        install prefix (default: .llvm/<config>, or .llvm/<config>-glibc for a
-#                       glibc build of release or hardened)
+#   --os linux|macos    the OS to build for (default: the host's); macos on Linux cross-compiles
+#                       release or hardened for AArch64 macOS
+#   --prefix DIR        install prefix (default: .llvm/<config>, .llvm/<config>-glibc for a
+#                       glibc build of release or hardened, or .llvm/<config>-macos for a cross
+#                       build)
 #   --libc glibc|musl   C library of a Linux release or hardened build (default: musl); test
 #                       builds and macOS builds always use the system's
 #   --musl-sysroot DIR  sysroot of musl builds (default: .llvm/musl-sysroot, made with
 #                       make-musl-sysroot.sh if it doesn't exist)
+#   --macos-sdk DIR     SDK of cross builds for macOS (default: .llvm/macos-sdk, made with
+#                       make-macos-sdk.sh if it doesn't exist)
 #   --work-dir DIR      directory for downloads, sources, and build trees (default: .llvm)
 #   --jobs N            parallel build jobs (default: all CPUs)
 #   --keep-build        keep the build tree after installing
 #
 # CC and CXX choose the compiler (default: clang and clang++). On Linux, lld, llvm-ar, and
-# llvm-ranlib must be on PATH, from an LLVM that can read the compiler's bitcode.
+# llvm-ranlib must be on PATH, from an LLVM that can read the compiler's bitcode, and so must the
+# tools that cmake/macos-toolchain.cmake names for cross builds.
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo_dir=$(dirname "$script_dir")
 source "$script_dir/versions.sh"
+source "$script_dir/fetch.sh"
 
 config=
+target_os=
 prefix=
 libc=
 musl_sysroot=
+macos_sdk=
 work_dir="$repo_dir/.llvm"
 jobs=
 keep_build=0
 
 usage() {
-  sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --config) config=$2; shift 2 ;;
+    --os) target_os=$2; shift 2 ;;
     --prefix) prefix=$2; shift 2 ;;
     --libc) libc=$2; shift 2 ;;
     --musl-sysroot) musl_sysroot=$2; shift 2 ;;
+    --macos-sdk) macos_sdk=$2; shift 2 ;;
     --work-dir) work_dir=$2; shift 2 ;;
     --jobs) jobs=$2; shift 2 ;;
     --keep-build) keep_build=1; shift ;;
@@ -54,7 +65,22 @@ case "$config" in
   test|release|hardened) ;;
   *) echo "--config must be test, release, or hardened" >&2; usage 1 ;;
 esac
-if [[ "$os" == Linux ]]; then
+cross=false
+case "$os-${target_os:-}" in
+  Linux-|Linux-linux|Darwin-|Darwin-macos) ;;
+  Linux-macos)
+    cross=true
+    [[ "$config" != test ]] || {
+      echo "the test config can't be cross-compiled for macOS (it needs the UBSan runtime)" >&2
+      exit 1
+    }
+    [[ -z "$libc" ]] || { echo "--libc applies only to Linux" >&2; exit 1; }
+    ;;
+  *) echo "can't build for ${target_os} on $os" >&2; exit 1 ;;
+esac
+if [[ "$cross" == true ]]; then
+  libc=system
+elif [[ "$os" == Linux ]]; then
   if [[ -z "$libc" ]]; then
     if [[ "$config" == test ]]; then libc=glibc; else libc=musl; fi
   fi
@@ -74,6 +100,7 @@ fi
 
 name=$config
 [[ "$config" != test && "$libc" == glibc ]] && name=$config-glibc
+[[ "$cross" == false ]] || name=$config-macos
 mkdir -p "$work_dir"
 work_dir=$(cd "$work_dir" && pwd)
 prefix=${prefix:-$work_dir/$name}
@@ -97,50 +124,16 @@ if [[ "$libc" == musl ]]; then
   fi
   musl_sysroot=$(cd "$musl_sysroot" && pwd)
 fi
-
-# Checks a file's SHA-256 by comparing digests, since `-c` takes different options in GNU's
-# sha256sum and in the BSD sha256sum of recent macOS versions. Prefers Perl's shasum (macOS always
-# has it), which prints the same thing everywhere.
-check_sha256() {
-  [[ -f "$2" ]] || return 1
-  local digest
-  if command -v shasum >/dev/null; then
-    digest=$(shasum -a 256 "$2")
-  else
-    digest=$(sha256sum "$2")
+if [[ "$cross" == true ]]; then
+  macos_sdk=${macos_sdk:-$work_dir/macos-sdk}
+  if [[ ! -e "$macos_sdk/coop-sdk.txt" ]]; then
+    "$script_dir/make-macos-sdk.sh" --out "$macos_sdk" --work-dir "$work_dir" --jobs "$jobs"
   fi
-  [[ "${digest%% *}" == "$1" ]]
-}
+  macos_sdk=$(cd "$macos_sdk" && pwd)
+fi
 
-# Downloads a file to $work_dir/downloads unless a copy with the right SHA-256 is already there.
-fetch() {
-  local url=$1 file=$2 sha=$3
-  mkdir -p "$work_dir/downloads"
-  if ! check_sha256 "$sha" "$work_dir/downloads/$file" 2>/dev/null; then
-    echo "downloading $url"
-    curl -fsSL -o "$work_dir/downloads/$file.part" "$url"
-    check_sha256 "$sha" "$work_dir/downloads/$file.part" ||
-      { echo "SHA-256 mismatch for $url" >&2; exit 1; }
-    mv "$work_dir/downloads/$file.part" "$work_dir/downloads/$file"
-  fi
-}
-
-# Extracts a downloaded archive into $work_dir/src, unless that was already done.
-extract() {
-  local file=$1 dir=$2
-  if [[ ! -e "$work_dir/src/$dir/.coop-extracted" ]]; then
-    rm -rf "$work_dir/src/$dir"
-    mkdir -p "$work_dir/src"
-    tar -xf "$work_dir/downloads/$file" -C "$work_dir/src"
-    touch "$work_dir/src/$dir/.coop-extracted"
-  fi
-}
-
-llvm_tarball="llvm-project-$LLVM_VERSION.src.tar.xz"
-fetch "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM_VERSION/$llvm_tarball" \
-  "$llvm_tarball" "$LLVM_SHA256"
-extract "$llvm_tarball" "llvm-project-$LLVM_VERSION.src"
-llvm_src="$work_dir/src/llvm-project-$LLVM_VERSION.src/llvm"
+fetch_llvm_source
+llvm_src="$llvm_project_src/llvm"
 
 # UBSan flags shared with coop's own CMakeLists.txt. LLVM's UBSan ignores `vptr` and `function`
 # (the former can't work without RTTI), so coop's does too.
@@ -197,17 +190,21 @@ case "$config" in
     else
       cmake_args+=(-DLLVM_ENABLE_ASSERTIONS=OFF)
     fi
+    cxx_flags=$flags
+    # These replace the flags that cmake/macos-toolchain.cmake sets for C++.
+    [[ "$cross" == false ]] ||
+      cxx_flags="$cxx_flags -nostdinc++ -isystem $macos_sdk/usr/include/c++/v1"
     cmake_args+=(
       -DCMAKE_C_FLAGS="$flags"
-      -DCMAKE_CXX_FLAGS="$flags"
-      # Full LTO would need a ~20 GB link; see PLAN.md (risk 1).
+      -DCMAKE_CXX_FLAGS="$cxx_flags"
+      # Full LTO would need a ~20 GB link; see docs/building.md.
       -DLLVM_ENABLE_LTO=Thin
     )
     ;;
 esac
 
-case "$os" in
-  Linux)
+case "$os-$cross" in
+  Linux-false)
     cmake_args+=(
       -DLLVM_USE_LINKER=lld
       -DCMAKE_AR="$(command -v llvm-ar)"
@@ -223,7 +220,20 @@ case "$os" in
       )
     fi
     ;;
-  Darwin)
+  Linux-true)
+    cmake_args+=(
+      -DCMAKE_TOOLCHAIN_FILE="$repo_dir/cmake/macos-toolchain.cmake"
+      -DCOOP_MACOS_SDK="$macos_sdk"
+      -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+      # A native build's triples come from config.guess (e.g., arm64-apple-darwin24.6.0), but
+      # LLVM replaces the Darwin version with the running kernel's anyway.
+      -DLLVM_HOST_TRIPLE=arm64-apple-darwin
+      -DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-darwin
+      # The native build of tablegen, which runs on the host, would use the default compiler.
+      "-DCROSS_TOOLCHAIN_FLAGS_NATIVE=-DCMAKE_C_COMPILER=$CC;-DCMAKE_CXX_COMPILER=$CXX"
+    )
+    ;;
+  Darwin-false)
     cmake_args+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
     ;;
 esac
@@ -289,6 +299,10 @@ fi
   if [[ "$libc" == musl ]]; then
     echo "mimalloc $MIMALLOC_VERSION"
     echo "alpine $ALPINE_VERSION"
+  fi
+  if [[ "$cross" == true ]]; then
+    echo "os macos"
+    sed 's/^/sdk-/' "$macos_sdk/coop-sdk.txt"
   fi
 } > "$prefix/coop-prefix.txt"
 echo "installed LLVM ($name) in $prefix"

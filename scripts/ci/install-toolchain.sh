@@ -4,8 +4,9 @@
 #
 # - Linux (Debian or Ubuntu): clang, lld, and LLVM's binutils from apt.llvm.org, in the major
 #   version CI_CLANG_MAJOR from versions.sh, with compiler-rt's UBSan runtime; plus CMake, Ninja,
-#   Python, xz, and a GCC installation (for glibc builds' C++ standard library). Runs apt-get
-#   through sudo unless it runs as root.
+#   Python, xz, and a GCC installation (for glibc builds' C++ standard library). The same clang,
+#   lld (as ld64.lld), and binutils cross-compile for macOS. Runs apt-get through sudo unless it
+#   runs as root.
 # - macOS: Ninja, from Homebrew, if it's missing; Xcode supplies the compiler and linker.
 #
 # On GitHub Actions, it puts the toolchain first on PATH for the job's later steps.
@@ -49,6 +50,11 @@ case "$(uname -s)" in
     else
       echo "put $bin_dir first on PATH to use this toolchain"
     fi
+    # What the builds use besides clang, including cmake/macos-toolchain.cmake's tools.
+    for tool in ld.lld ld64.lld llvm-ar llvm-ranlib llvm-objcopy llvm-readelf llvm-dwarfdump \
+        llvm-libtool-darwin llvm-install-name-tool llvm-strip llvm-otool dsymutil; do
+      [[ -x "$bin_dir/$tool" ]] || { echo "the toolchain has no $tool" >&2; exit 1; }
+    done
     ;;
   Darwin)
     command -v ninja >/dev/null || brew install ninja
