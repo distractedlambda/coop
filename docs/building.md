@@ -67,6 +67,17 @@ The original plan was one release executable with full LTO, assertions, trapping
 trapping UBSan ×1.5; about 17% of an assertion build's profile is the legacy pass manager
 re-verifying preserved analyses after every codegen pass), hence two executables, both at `-O2`.
 
+`-O3` gains nothing. Over `-O2`, LLVM 23's pipelines add only an inline threshold of 250 instead
+of 225, non-trivial loop unswitching, argument promotion, and call-site splitting (the
+vectorizers already run at `-O2`), and LLVM spends little of its time in loops. With ThinLTO,
+the `-O` of coop's link sets the backend's level for all of LLVM's code, and `build-llvm.sh`'s
+only the pre-link pipeline's. Against `release` on the 8-core AArch64 VM, with `-O3` in the
+link only and then in the LLVM prefix too: three `ScalarEvolution.bc` requests (below) took
+9.21 s, 9.16 s, and 9.21 s (σ ≤ 0.05 s over 10 runs), and 300 requests of a one-function module
+313, 320, and 314 ms, with the same peak RSS. `-O3` grows `.text` by 8–10% (55.8 MB to 60.5 and
+61.5 MB; the stripped executable from 118.8 MB to 124.9 MB, and from 23.1 to 24.6 MB with
+`xz -6`), and the link by ~7 s and 0.1–0.2 GB.
+
 Full LTO of all of LLVM peaks at 20.6 GB of RSS and takes ~7 minutes on 8 cores, more than
 GitHub's standard runners have (16 GB on Linux, 7 GB on `macos-15`). Fewer LLVM components
 wouldn't help: 83% of LLVM's bitcode is pulled in anyway, through `InitializeAll*` (every
