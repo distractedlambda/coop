@@ -68,8 +68,8 @@ reasons and measurements behind decisions. No session logs or history.
   (`scripts/link-dev-coop.sh build/release/coop build/hardened/coop-hardened`), then the library
   as linked packages (`raco pkg install --auto --link rhombus/coop-lib rhombus/coop`), and
   rebuild after edits with `raco setup --pkgs coop coop-lib`.
-- Rhombus code follows the user's Rhombus style, and the docs their Scribble prose style (see
-  their global instructions).
+- Rhombus code follows the user's Rhombus style, and the docs' sources their Scribble formatting
+  conventions (see their global instructions).
 
 ## C++ conventions
 
